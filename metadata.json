@@ -1,0 +1,6 @@
+{
+  "name": "OSLCS – Online Employee ID Card Generator",
+  "description": "Official online portal for Odisha State Labour Co-operative Society employee registration, automatic ID card generation, and administrative approval.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

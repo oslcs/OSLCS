@@ -1,0 +1,300 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'noreply.dhanexatechologies@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedAdminEmail()
+        || (isSignedIn() && request.auth.token.email_verified == true && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['count', 'updatedAt'])
+        && data.keys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 99999
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCodeLock(data) {
+      return data.keys().hasAll(['employeeCode', 'employeeId', 'createdAt'])
+        && data.keys().hasOnly(['employeeCode', 'employeeId', 'createdAt'])
+        && data.employeeCode is string
+        && data.employeeCode.size() >= 10
+        && data.employeeCode.size() <= 32
+        && data.employeeCode.matches('^OSLCS[0-9]{4}/[0-9]{5}$')
+        && data.employeeId is string
+        && isValidId(data.employeeId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'applicationNumber',
+          'employeeCode',
+          'codeKey',
+          'fullName',
+          'designation',
+          'mobileNumber',
+          'photoDataUrl',
+          'status',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'applicationNumber',
+          'employeeCode',
+          'codeKey',
+          'fullName',
+          'designation',
+          'mobileNumber',
+          'photoDataUrl',
+          'status',
+          'submittedAt',
+          'updatedAt',
+          'reviewedBy',
+          'reviewedAt',
+          'rejectionReason'
+        ])
+        && data.applicationNumber is string
+        && data.applicationNumber.size() >= 5
+        && data.applicationNumber.size() <= 40
+        && data.applicationNumber.matches('^APP[0-9]{4}-[0-9]{5}$')
+        && data.employeeCode is string
+        && data.employeeCode.size() >= 10
+        && data.employeeCode.size() <= 32
+        && data.employeeCode.matches('^OSLCS[0-9]{4}/[0-9]{5}$')
+        && data.codeKey is string
+        && data.codeKey.size() >= 10
+        && data.codeKey.size() <= 32
+        && data.codeKey.matches('^OSLCS[0-9]{4}_[0-9]{5}$')
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 80
+        && data.designation is string
+        && data.designation.size() >= 2
+        && data.designation.size() <= 80
+        && data.mobileNumber is string
+        && data.mobileNumber.size() == 10
+        && data.mobileNumber.matches('^[6-9][0-9]{9}$')
+        && data.photoDataUrl is string
+        && data.photoDataUrl.size() >= 30
+        && data.photoDataUrl.size() <= 450000
+        && data.photoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && data.status is string
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.submittedAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 240));
+    }
+
+    function isValidDownload(data) {
+      return data.keys().hasAll([
+          'employeeId',
+          'employeeCode',
+          'employeeName',
+          'format',
+          'cardType',
+          'actor',
+          'downloadedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeId',
+          'employeeCode',
+          'employeeName',
+          'format',
+          'cardType',
+          'actor',
+          'downloadedAt'
+        ])
+        && data.employeeId is string
+        && data.employeeId.size() >= 1
+        && data.employeeId.size() <= 128
+        && data.employeeCode is string
+        && data.employeeCode.size() >= 1
+        && data.employeeCode.size() <= 40
+        && data.employeeName is string
+        && data.employeeName.size() >= 1
+        && data.employeeName.size() <= 80
+        && data.format is string
+        && data.format in ['PNG', 'PDF', 'PRINT', 'ZIP']
+        && data.cardType is string
+        && data.cardType in ['PREVIEW', 'OFFICIAL']
+        && data.actor is string
+        && data.actor.size() >= 1
+        && data.actor.size() <= 120
+        && data.downloadedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['action', 'actor', 'details', 'createdAt'])
+        && data.keys().hasOnly([
+          'action',
+          'employeeId',
+          'employeeCode',
+          'employeeName',
+          'actor',
+          'details',
+          'createdAt'
+        ])
+        && data.action is string
+        && data.action in ['REGISTERED', 'APPROVED', 'REJECTED', 'DOWNLOADED', 'DELETED', 'ADMIN_LOGIN']
+        && data.actor is string
+        && data.actor.size() >= 1
+        && data.actor.size() <= 120
+        && data.details is string
+        && data.details.size() >= 1
+        && data.details.size() <= 240
+        && data.createdAt is timestamp
+        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128))
+        && (!('employeeCode' in data) || (data.employeeCode is string && data.employeeCode.size() <= 40))
+        && (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 80));
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['username', 'email', 'role', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'email', 'role', 'lastLoginAt', 'updatedAt'])
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 64
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 120
+        && data.role is string
+        && data.role in ['super_admin', 'admin']
+        && data.updatedAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp);
+    }
+
+    match /counters/{counterId} {
+      allow get: if isAdmin() && isValidId(counterId) && (counterId == 'employee_sequence' || counterId == 'oslcs2024_sequence');
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(counterId)
+        && ((counterId == 'employee_sequence' && incoming().count == 1) || (counterId == 'oslcs2024_sequence' && incoming().count == 10107))
+        && isValidCounter(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(counterId)
+        && (counterId == 'employee_sequence' || counterId == 'oslcs2024_sequence')
+        && isValidCounter(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
+        && incoming().count == existing().count + 1
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /employee_codes/{codeKey} {
+      allow get: if isAdmin() && isValidId(codeKey);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(codeKey)
+        && isValidCodeLock(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(codeKey);
+    }
+
+    match /employees/{employeeId} {
+      allow get: if isAdmin() && isValidId(employeeId);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming())
+        && incoming().status == 'approved'
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('rejectionReason' in incoming())
+        && incoming().submittedAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/employee_codes/$(incoming().codeKey))
+        && getAfter(/databases/$(database)/documents/employee_codes/$(incoming().codeKey)).data.employeeCode == incoming().employeeCode;
+      allow update: if isAdmin()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming())
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().employeeCode == existing().employeeCode
+        && incoming().applicationNumber == existing().applicationNumber
+        && incoming().codeKey == existing().codeKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'rejectionReason', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(employeeId);
+    }
+
+    match /downloads/{downloadId} {
+      allow get: if isAdmin() && isValidId(downloadId);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(downloadId)
+        && isValidDownload(incoming())
+        && incoming().downloadedAt == request.time;
+      allow update: if isAdmin() && isValidId(downloadId) && isValidDownload(incoming());
+      allow delete: if isAdmin() && isValidId(downloadId);
+    }
+
+    match /activity_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidActivityLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /admin_users/{adminId} {
+      allow get: if isAdmin() && isValidId(adminId);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'email', 'role', 'lastLoginAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if isVerifiedAdminEmail();
+      allow create, update, delete: if isVerifiedAdminEmail() && isValidId(uid);
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

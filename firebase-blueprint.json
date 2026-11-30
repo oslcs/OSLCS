@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "Employee": {
+      "title": "Employee",
+      "description": "Registered OSLCS employee ID card application and official card record.",
+      "type": "object",
+      "properties": {
+        "applicationNumber": {
+          "type": "string",
+          "description": "Unique application tracking number (e.g. APP2026-00001).",
+          "minLength": 5,
+          "maxLength": 40,
+          "pattern": "^APP[0-9]{4}-[0-9]{5}$"
+        },
+        "employeeCode": {
+          "type": "string",
+          "description": "Unique OSLCS employee ID starting from OSLCS2024/10107.",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^OSLCS[0-9]{4}/[0-9]{5}$"
+        },
+        "codeKey": {
+          "type": "string",
+          "description": "URL-safe lock key corresponding to employee_codes document ID.",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^OSLCS[0-9]{4}_[0-9]{5}$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Employee full name displayed on the ID card.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "designation": {
+          "type": "string",
+          "description": "Official job designation displayed on the ID card.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "10-digit Indian mobile number.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[6-9][0-9]{9}$"
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "description": "Compressed base64 JPEG/PNG photograph for the hexagonal ID card frame.",
+          "minLength": 30,
+          "maxLength": 450000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Application approval status."
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial registration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Administrator username or email who reviewed the application.",
+          "maxLength": 120
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the application was approved or rejected."
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Optional reason when an application is rejected.",
+          "maxLength": 240
+        }
+      },
+      "required": [
+        "applicationNumber",
+        "employeeCode",
+        "codeKey",
+        "fullName",
+        "designation",
+        "mobileNumber",
+        "photoDataUrl",
+        "status",
+        "submittedAt",
+        "updatedAt"
+      ]
+    },
+    "EmployeeCodeLock": {
+      "title": "EmployeeCodeLock",
+      "description": "Uniqueness lock document ensuring no duplicate employeeCode values can be generated.",
+      "type": "object",
+      "properties": {
+        "employeeCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^OSLCS[0-9]{4}/[0-9]{5}$"
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["employeeCode", "employeeId", "createdAt"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Monotonic atomic counter for sequential OSLCS employee codes.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Current highest issued sequence number."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["count", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorised administrator profile metadata (credentials verified server-side).",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin"]
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["username", "email", "role", "updatedAt"]
+    },
+    "DownloadLog": {
+      "title": "DownloadLog",
+      "description": "Audit record of PNG, PDF, Print, or batch ZIP ID card downloads.",
+      "type": "object",
+      "properties": {
+        "employeeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "format": {
+          "type": "string",
+          "enum": ["PNG", "PDF", "PRINT", "ZIP"]
+        },
+        "cardType": {
+          "type": "string",
+          "enum": ["PREVIEW", "OFFICIAL"]
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "downloadedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "employeeId",
+        "employeeCode",
+        "employeeName",
+        "format",
+        "cardType",
+        "actor",
+        "downloadedAt"
+      ]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "System audit trail for registrations, approvals, rejections, deletions, and card downloads.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["REGISTERED", "APPROVED", "REJECTED", "DOWNLOADED", "DELETED", "ADMIN_LOGIN"]
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "employeeCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "employeeName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["action", "actor", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Employee ID card records created and managed exclusively by authorized OSLCS administrators."
+    },
+    "/employee_codes/{codeKey}": {
+      "schema": { "$ref": "#/entities/EmployeeCodeLock" },
+      "description": "Atomic uniqueness locks for admin-issued OSLCS employee codes."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/Counter" },
+      "description": "Sequential counter for admin-issued OSLCS employee codes."
+    },
+    "/admin_users/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin operator directory metadata."
+    },
+    "/downloads/{downloadId}": {
+      "schema": { "$ref": "#/entities/DownloadLog" },
+      "description": "History of ID card exports and prints."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Chronological audit trail of portal activity."
+    }
+  }
+}
