@@ -249,6 +249,82 @@
         }
       },
       "required": ["action", "actor", "details", "createdAt"]
+    },
+    "PdfDocumentHistory": {
+      "title": "PdfDocumentHistory",
+      "description": "Administrator-only PDF Studio document metadata, operations history, and optional inline small PDF payload.",
+      "type": "object",
+      "properties": {
+        "originalFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "modifiedFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fileSizeBytes": {
+          "type": "integer",
+          "description": "Current PDF file size in bytes (up to 25 MB)."
+        },
+        "originalSizeBytes": {
+          "type": "integer",
+          "description": "Initial uploaded PDF file size in bytes (up to 25 MB)."
+        },
+        "pageCount": {
+          "type": "integer",
+          "description": "Total pages in current edited PDF."
+        },
+        "operationsSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "operationsCount": {
+          "type": "integer"
+        },
+        "downloadCount": {
+          "type": "integer"
+        },
+        "isEncrypted": {
+          "type": "boolean"
+        },
+        "inlinePdfBase64": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 480000,
+          "description": "Optional inline base64 PDF payload for small documents under 350 KB."
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "uploadedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastModifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "originalFilename",
+        "modifiedFilename",
+        "fileSizeBytes",
+        "originalSizeBytes",
+        "pageCount",
+        "operationsSummary",
+        "operationsCount",
+        "downloadCount",
+        "isEncrypted",
+        "actor",
+        "uploadedAt",
+        "lastModifiedAt"
+      ]
     }
   },
   "firestore": {
@@ -275,6 +351,10 @@
     "/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Chronological audit trail of portal activity."
+    },
+    "/pdf_documents/{pdfDocId}": {
+      "schema": { "$ref": "#/entities/PdfDocumentHistory" },
+      "description": "PDF Studio history records and editing metadata accessible strictly to authorized administrators."
     }
   }
 }

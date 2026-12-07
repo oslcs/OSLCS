@@ -1,9 +1,10 @@
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Activity,
   BarChart3,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   Eye,
   FileSpreadsheet,
@@ -17,8 +18,6 @@ import {
   Printer,
   RotateCcw,
   Search,
-  ShieldAlert,
-  ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
@@ -27,7 +26,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { auth, AUTHORIZED_ADMIN_EMAIL, googleAuthProvider } from '../lib/firebase';
 import {
   approveEmployeeApplication,
   deleteEmployeeRecord,
@@ -37,7 +35,6 @@ import {
   subscribeActivityLogs,
   subscribeDownloads,
   subscribeEmployees,
-  syncAdminProfileLogin,
 } from '../lib/firestoreService';
 import {
   downloadApprovedCardsZip,
@@ -56,6 +53,7 @@ import type {
 import { AdminAnalytics } from './AdminAnalytics';
 import { IdCardPreviewModal } from './IdCardPreviewModal';
 import { OslcsLogo } from './OslcsLogo';
+import { PdfStudio } from './PdfStudio';
 
 interface AdminDashboardProps {
   session: AdminSession;
@@ -63,7 +61,14 @@ interface AdminDashboardProps {
   onNavigate: (path: string) => void;
 }
 
-type AdminTab = 'employees' | 'create' | 'analytics' | 'downloads' | 'activity' | 'security';
+type AdminTab =
+  | 'employees'
+  | 'create'
+  | 'pdf-studio'
+  | 'analytics'
+  | 'downloads'
+  | 'activity'
+  | 'security';
 type StatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
 const DESIGNATION_SUGGESTIONS = [
@@ -80,13 +85,7 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
   const [activeTab, setActiveTab] = useState<AdminTab>('employees');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Firebase Auth state for Firestore Admin RBAC
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(auth.currentUser);
-  const [authReady, setAuthReady] = useState(false);
-  const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
-  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
-
-  // Live Firestore collections
+  // Registry collections
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
@@ -116,6 +115,7 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
   const [passwordMsg, setPasswordMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Admin-Only Create & Generate ID Card states
   const createPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -133,25 +133,6 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
   const [createExportBusy, setCreateExportBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-    });
-    return () => unsub();
-  }, []);
-
-  const isFirebaseAdminAuthorized = Boolean(
-    firebaseUser &&
-      firebaseUser.emailVerified &&
-      firebaseUser.email === AUTHORIZED_ADMIN_EMAIL
-  );
-
-  useEffect(() => {
-    if (!authReady || !isFirebaseAdminAuthorized) {
-      setDataLoading(false);
-      return;
-    }
-
     setDataLoading(true);
     setDataError(null);
 
@@ -181,37 +162,13 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
       unsubDownloads();
       unsubLogs();
     };
-  }, [authReady, isFirebaseAdminAuthorized]);
+  }, [session.token]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });
     setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 4500);
-  };
-
-  const handleAuthorizeGoogleDb = async () => {
-    setGoogleAuthError(null);
-    setGoogleAuthBusy(true);
-    try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      if (cred.user.email !== AUTHORIZED_ADMIN_EMAIL) {
-        await signOut(auth);
-        throw new Error(
-          'Signed-in Google account is not authorized for OSLCS database access.'
-        );
-      }
-      await syncAdminProfileLogin({
-        uid: cred.user.uid,
-        username: 'Swarup Kumar Rout (Add. Secretary)',
-        email: cred.user.email,
-      });
-      showToast('success', 'Authorized Google database sync activated.');
-    } catch (err) {
-      setGoogleAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setGoogleAuthBusy(false);
-    }
   };
 
   const adminActorLabel = 'Swarup Kumar Rout (Add. Secretary)';
@@ -377,7 +334,15 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
         },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      const rawText = await resp.text();
+      let data: { ok?: boolean; error?: string } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as { ok?: boolean; error?: string };
+        } catch {
+          throw new Error('Password change API is unavailable on this host.');
+        }
+      }
       if (!resp.ok) {
         throw new Error(data.error || 'Failed to update password.');
       }
@@ -526,9 +491,23 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
     onNavigate('/admin/login');
   };
 
+  const currentHostDomain =
+    typeof window !== 'undefined' ? window.location.hostname : 'your-site.netlify.app';
+
+  const handleCopyHostDomain = async () => {
+    try {
+      await navigator.clipboard.writeText(currentHostDomain);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2500);
+    } catch {
+      showToast('error', `Copy domain manually: ${currentHostDomain}`);
+    }
+  };
+
   const navItems: Array<{ id: AdminTab; label: string; icon: typeof Users }> = [
     { id: 'employees', label: 'Employees & Cards', icon: Users },
     { id: 'create', label: 'Create ID Card', icon: UserPlus },
+    { id: 'pdf-studio', label: 'PDF Studio', icon: FileText },
     { id: 'analytics', label: 'Analytics Reports', icon: BarChart3 },
     { id: 'downloads', label: 'Download History', icon: History },
     { id: 'activity', label: 'Activity Log', icon: Activity },
@@ -673,8 +652,7 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
             <button
               type="button"
               onClick={() => setActiveTab('create')}
-              disabled={!isFirebaseAdminAuthorized}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] rounded-lg transition-colors whitespace-nowrap"
             >
               <UserPlus className="w-3.5 h-3.5" />
               Create ID Card
@@ -682,7 +660,7 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
             <button
               type="button"
               onClick={handleBatchZip}
-              disabled={!isFirebaseAdminAuthorized || zipProgress !== null || approvedEmployees.length === 0}
+              disabled={zipProgress !== null || approvedEmployees.length === 0}
               className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#5B047B] hover:bg-[#490363] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
               <FolderArchive className="w-3.5 h-3.5" />
@@ -722,52 +700,9 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
             </div>
           )}
 
-          {/* Gate Firestore listeners behind verified Firebase Admin identity */}
-          {authReady && !isFirebaseAdminAuthorized ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 max-w-2xl mx-auto my-8 space-y-5">
-              <div className="flex items-start gap-4">
-                <div className="w-11 h-11 rounded-lg bg-[#C8102E]/10 text-[#C8102E] flex items-center justify-center shrink-0">
-                  <ShieldAlert className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    Authorize Live Database Access
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600 leading-relaxed">
-                    Employee records, mobile numbers, and photographs are protected by zero-trust
-                    Firestore security rules. Sign in with the authorized OSLCS Google account for{' '}
-                    <span className="font-semibold text-slate-900">Swarup Kumar Rout</span> (Add.
-                    Secretary) to decrypt and manage applications.
-                  </p>
-                </div>
-              </div>
-
-              {googleAuthError && (
-                <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
-                  {googleAuthError}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={googleAuthBusy}
-                  onClick={handleAuthorizeGoogleDb}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  {googleAuthBusy ? 'Authorizing...' : 'Authorize with Google Admin Account'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('security')}
-                  className="px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors"
-                >
-                  Manage Password &amp; Deployment
-                </button>
-              </div>
-            </div>
-          ) : (
+          {activeTab === 'pdf-studio' ? (
+            <PdfStudio adminActorLabel={adminActorLabel} onToast={showToast} />
+          ) : activeTab !== 'security' ? (
             <>
               {/* 7 KPI Statistics Strip */}
               <section aria-label="Dashboard Statistics" className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
@@ -1202,7 +1137,7 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
                         <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100">
                           <p className="text-xs text-slate-500">
                             Automatically assigns the next unique sequential code starting from
-                            OSLCS2024/10107.
+                            OSLCS2024/10119.
                           </p>
                           <button
                             type="submit"
@@ -1578,17 +1513,20 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
                   )}
                 </section>
               )}
-            </>
-          )}
 
-          {/* Tab 5: Security & Deployment Instructions (Accessible once logged in) */}
+            </>
+          ) : null}
+
+          {/* Tab: Security & Deployment Instructions (Accessible once logged in) */}
           {activeTab === 'security' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Change Admin Password</h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Updates your server-side salted scrypt password hash immediately.
+                    Signed in as <strong className="text-slate-700">{session.username}</strong>.
+                    Updates your server-side salted scrypt password hash when not managed by
+                    environment secrets.
                   </p>
                 </div>
 
@@ -1606,7 +1544,10 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
 
                 <form onSubmit={handleChangePassword} className="space-y-4">
                   <div>
-                    <label htmlFor="cur-pw" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    <label
+                      htmlFor="cur-pw"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
                       Current Password
                     </label>
                     <input
@@ -1659,42 +1600,56 @@ export function AdminDashboard({ session, onLogout, onNavigate }: AdminDashboard
               <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Online Deployment Instructions
+                    Single-ID Netlify Deployment Guide
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Checklist for publishing the OSLCS Employee ID Portal to production.
+                    Keep your single admin ID and password working reliably after deploying to Netlify.
                   </p>
+                </div>
+
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-600">
+                    Current Host Domain: <strong className="font-mono-tabular text-slate-900">{currentHostDomain}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHostDomain()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-[#5B047B] bg-white border border-[#5B047B]/30 hover:bg-[#5B047B]/5 rounded-md"
+                  >
+                    {copiedDomain ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Domain
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 <ol className="space-y-3 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
                   <li>
-                    <strong>Configure Production Secrets:</strong> Set{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_USERNAME</code>
-                    ,{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_PASSCODE</code>
-                    , and{' '}
+                    <strong>Deploy with Netlify Functions:</strong> Connect your Git repository to
+                    Netlify so <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">netlify.toml</code>{' '}
+                    routes <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">/api/*</code>{' '}
+                    to <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">/.netlify/functions/api</code>.
+                  </li>
+                  <li>
+                    <strong>Set Single Admin Environment Variables:</strong> In Netlify → Site
+                    configuration → Environment variables, set{' '}
+                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_USERNAME</code>,{' '}
+                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_PASSCODE</code>, and{' '}
                     <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">SESSION_SECRET</code>{' '}
-                    in your hosting environment or Cloud Run Secrets panel.
+                    so your single ID &amp; password always work across deploys without Firebase or Supabase.
                   </li>
                   <li>
-                    <strong>Verify Firestore Rules:</strong> Ensure{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">firestore.rules</code>{' '}
-                    is deployed to your Firebase project so only verified administrators can create,
-                    generate, or read employee ID card records.
-                  </li>
-                  <li>
-                    <strong>Build &amp; Start Server:</strong> Run{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">npm run build</code>{' '}
-                    to compile the frontend bundle into{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">dist/</code>, then
-                    launch with{' '}
-                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">npm start</code> on
-                    port <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">3000</code>.
-                  </li>
-                  <li>
-                    <strong>Authorized Domains:</strong> Add your custom production domain inside
-                    Firebase Console → Authentication → Settings → Authorized domains so Admin
-                    Google verification popups work seamlessly.
+                    <strong>Redeploy After Updating Variables:</strong> Trigger a new Netlify deploy
+                    whenever you update{' '}
+                    <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_USERNAME</code>{' '}
+                    or <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">ADMIN_PASSCODE</code>.
                   </li>
                 </ol>
               </section>

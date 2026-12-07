@@ -3,6 +3,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLogin } from './components/AdminLogin';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicPortal } from './components/PublicPortal';
+import { setRegistryAuthToken } from './lib/firestoreService';
 import type { AdminSession } from './types/oslcs';
 
 function normalizeRoute(pathname: string): string {
@@ -12,8 +13,12 @@ function normalizeRoute(pathname: string): string {
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => normalizeRoute(window.location.pathname));
-  // Keep admin Bearer session strictly in JS memory (never in localStorage/sessionStorage)
+  // Keep admin session strictly in JS memory (never in localStorage/sessionStorage)
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+
+  useEffect(() => {
+    setRegistryAuthToken(adminSession?.token || null);
+  }, [adminSession]);
 
   const navigate = useCallback((targetPath: string) => {
     const clean = normalizeRoute(targetPath);
@@ -32,6 +37,16 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const handleLoginSuccess = useCallback((session: AdminSession) => {
+    setRegistryAuthToken(session.token);
+    setAdminSession(session);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setRegistryAuthToken(null);
+    setAdminSession(null);
+  }, []);
+
   // Scroll smoothly to generator section when navigating directly to /generate
   useEffect(() => {
     if (route === '/generate') {
@@ -48,22 +63,22 @@ export default function App() {
         return (
           <AdminDashboard
             session={adminSession}
-            onLogout={() => setAdminSession(null)}
+            onLogout={handleLogout}
             onNavigate={navigate}
           />
         );
       }
-      return <AdminLogin onLoginSuccess={setAdminSession} onNavigate={navigate} />;
+      return <AdminLogin onLoginSuccess={handleLoginSuccess} onNavigate={navigate} />;
     }
 
     if (route === '/admin') {
       if (!adminSession) {
-        return <AdminLogin onLoginSuccess={setAdminSession} onNavigate={navigate} />;
+        return <AdminLogin onLoginSuccess={handleLoginSuccess} onNavigate={navigate} />;
       }
       return (
         <AdminDashboard
           session={adminSession}
-          onLogout={() => setAdminSession(null)}
+          onLogout={handleLogout}
           onNavigate={navigate}
         />
       );

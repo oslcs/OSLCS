@@ -194,6 +194,69 @@ service cloud.firestore {
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp);
     }
 
+    function isValidPdfDocument(data) {
+      return data.keys().hasAll([
+          'originalFilename',
+          'modifiedFilename',
+          'fileSizeBytes',
+          'originalSizeBytes',
+          'pageCount',
+          'operationsSummary',
+          'operationsCount',
+          'downloadCount',
+          'isEncrypted',
+          'actor',
+          'uploadedAt',
+          'lastModifiedAt'
+        ])
+        && data.keys().hasOnly([
+          'originalFilename',
+          'modifiedFilename',
+          'fileSizeBytes',
+          'originalSizeBytes',
+          'pageCount',
+          'operationsSummary',
+          'operationsCount',
+          'downloadCount',
+          'isEncrypted',
+          'inlinePdfBase64',
+          'actor',
+          'uploadedAt',
+          'lastModifiedAt'
+        ])
+        && data.originalFilename is string
+        && data.originalFilename.size() >= 1
+        && data.originalFilename.size() <= 160
+        && data.modifiedFilename is string
+        && data.modifiedFilename.size() >= 1
+        && data.modifiedFilename.size() <= 160
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 1
+        && data.fileSizeBytes <= 26214400
+        && data.originalSizeBytes is int
+        && data.originalSizeBytes >= 1
+        && data.originalSizeBytes <= 26214400
+        && data.pageCount is int
+        && data.pageCount >= 1
+        && data.pageCount <= 2000
+        && data.operationsSummary is string
+        && data.operationsSummary.size() >= 1
+        && data.operationsSummary.size() <= 500
+        && data.operationsCount is int
+        && data.operationsCount >= 0
+        && data.operationsCount <= 500
+        && data.downloadCount is int
+        && data.downloadCount >= 0
+        && data.downloadCount <= 10000
+        && data.isEncrypted is bool
+        && data.actor is string
+        && data.actor.size() >= 1
+        && data.actor.size() <= 120
+        && data.uploadedAt is timestamp
+        && data.lastModifiedAt is timestamp
+        && (!('inlinePdfBase64' in data) || (data.inlinePdfBase64 is string && data.inlinePdfBase64.size() >= 10 && data.inlinePdfBase64.size() <= 480000));
+    }
+
     match /counters/{counterId} {
       allow get: if isAdmin() && isValidId(counterId) && (counterId == 'employee_sequence' || counterId == 'oslcs2024_sequence');
       allow list: if false;
@@ -284,6 +347,36 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'email', 'role', 'lastLoginAt', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /pdf_documents/{pdfDocId} {
+      allow get: if isAdmin() && isValidId(pdfDocId);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isAdmin()
+        && isValidId(pdfDocId)
+        && isValidPdfDocument(incoming())
+        && incoming().uploadedAt == request.time
+        && incoming().lastModifiedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(pdfDocId)
+        && isValidPdfDocument(incoming())
+        && incoming().uploadedAt == existing().uploadedAt
+        && incoming().originalFilename == existing().originalFilename
+        && incoming().originalSizeBytes == existing().originalSizeBytes
+        && incoming().lastModifiedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'modifiedFilename',
+          'fileSizeBytes',
+          'pageCount',
+          'operationsSummary',
+          'operationsCount',
+          'downloadCount',
+          'isEncrypted',
+          'inlinePdfBase64',
+          'actor',
+          'lastModifiedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(pdfDocId);
     }
 
     match /admins/{uid} {

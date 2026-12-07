@@ -21,3 +21,7 @@
 10. Admin `update` on `/employees/{id}` attempting to mutate immutable `employeeCode` or `submittedAt`.
 11. Admin `update` on `/counters/oslcs2024_sequence` decrementing or skipping `count` (`count != existing.count + 1`).
 12. Public `create` on `/admin_users/{id}` or `/admins/{uid}` attempting privilege escalation.
+13. Public or unverified-user read/write on `/pdf_documents/{pdfDocId}` attempting unauthorized access to PDF Studio history.
+14. Admin `create` on `/pdf_documents/{pdfDocId}` with `fileSizeBytes > 26214400` (exceeding 25 MB limit) or shadow field injection.
+15. Admin `update` on `/pdf_documents/{pdfDocId}` attempting to mutate immutable `uploadedAt`, `originalFilename`, or `originalSizeBytes`.
+

@@ -46,7 +46,7 @@ const HOW_IT_WORKS_STEPS = [
   {
     step: '03',
     title: 'Assign unique code.',
-    detail: 'System issues a unique sequential employee code from OSLCS2024/10107+ with no duplicates.',
+    detail: 'System issues a unique sequential employee code from OSLCS2024/10119+ with no duplicates.',
   },
   {
     step: '04',
@@ -309,7 +309,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
               <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                 <span>At/Po/Ps: Tamando, Bhubaneswar, Khurda – 752054</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">Code Series: OSLCS2024/10107+</span>
+                <span className="font-mono-tabular">Code Series: OSLCS2024/10119+</span>
                 <span aria-hidden="true">·</span>
                 <span>Admin-Authorized Issuance Only</span>
               </div>
@@ -389,7 +389,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                 <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
                   To preserve sequential employee code integrity (starting from{' '}
                   <span className="font-mono-tabular font-semibold text-slate-900">
-                    OSLCS2024/10107
+                    OSLCS2024/10119
                   </span>
                   ) and prevent unauthorized card generation, only the verified Odisha State Labour
                   Co-operative Society administrator can create employee records and generate official
@@ -445,7 +445,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
                   Every administrator-issued registration receives a non-duplicating sequential
-                  employee code continuing from OSLCS2024/10107 with timestamped audit logging.
+                  employee code continuing from OSLCS2024/10119 with timestamped audit logging.
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6">
