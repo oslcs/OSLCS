@@ -13,10 +13,9 @@ import type {
   PdfWatermarkOptions,
 } from '../types/pdfStudio';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+pdfjsLib.GlobalWorkerOptions.workerSrc = import.meta.env.PROD
+  ? new URL(`${import.meta.env.BASE_URL}pdf.worker.min.js`, window.location.origin).toString()
+  : new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url).toString();
 
 export const MAX_PDF_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
 export const OSLCS_OFFICIAL_LOGO_URL =

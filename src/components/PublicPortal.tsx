@@ -1,12 +1,8 @@
-import {
-  IdCard,
-  Lock,
-  Menu,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
+import { FileText, IdCard, Menu, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { renderIdCardDataUrl } from '../lib/idCardCanvas';
+import type { AdminSession } from '../types/oslcs';
+import { DirectStudioWorkspace, type StudioTab } from './DirectStudioWorkspace';
 import { OslcsLogo } from './OslcsLogo';
 
 const SAMPLE_SILHOUETTE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 440" width="360" height="440"><rect width="360" height="440" fill="#E8EEF5"/><circle cx="180" cy="158" r="56" fill="#94A3B8"/><path d="M74 342 C74 268 122 232 180 232 C238 232 286 268 286 342 Z" fill="#94A3B8"/><text x="180" y="392" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700" fill="#64748B" letter-spacing="2">SAMPLE PHOTO</text></svg>`;
@@ -28,20 +24,22 @@ const HERO_SAMPLE_EMPLOYEE = {
 };
 
 interface PublicPortalProps {
-  onNavigate: (path: string) => void;
-  focusGeneratorInitially?: boolean;
+  accessSession: AdminSession | null;
+  initialStudioTab?: StudioTab;
+  onUnlocked: (session: AdminSession) => void;
+  onLock: () => void;
 }
 
 const HOW_IT_WORKS_STEPS = [
   {
     step: '01',
-    title: 'Admin authentication.',
-    detail: 'Authorized OSLCS administrator signs in securely to the management portal.',
+    title: 'Apply access code.',
+    detail: 'Enter the single authorized OSLCS access code once—no username or login hassle.',
   },
   {
     step: '02',
     title: 'Enter employee details.',
-    detail: 'Administrator enters the employee legal name, official designation, and mobile number.',
+    detail: 'Enter the employee legal name, official designation, and 10-digit mobile number.',
   },
   {
     step: '03',
@@ -51,17 +49,23 @@ const HOW_IT_WORKS_STEPS = [
   {
     step: '04',
     title: 'Upload photograph.',
-    detail: 'Administrator uploads the employee portrait photograph framed inside the card hexagon.',
+    detail: 'Upload the employee portrait photograph framed inside the card hexagon.',
   },
   {
     step: '05',
-    title: 'Generate & export card.',
-    detail: 'Administrator generates and downloads the official ID card in PNG, PDF, or Print formats.',
+    title: 'Generate & export ID card.',
+    detail: 'Export official high-resolution PNG/PDF ID cards or print directly from the registry.',
   },
 ];
 
-export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPortalProps) {
+export function PublicPortal({
+  accessSession,
+  initialStudioTab = 'generator',
+  onUnlocked,
+  onLock,
+}: PublicPortalProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [studioTab, setStudioTab] = useState<StudioTab>(initialStudioTab);
   const [heroSampleUrl, setHeroSampleUrl] = useState<string>(HERO_SKELETON_DATA_URL);
 
   // Contact Inquiry Form State
@@ -74,6 +78,10 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    setStudioTab(initialStudioTab);
+  }, [initialStudioTab]);
 
   useEffect(() => {
     let active = true;
@@ -95,6 +103,11 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  };
+
+  const openStudioTab = (tab: StudioTab) => {
+    setStudioTab(tab);
+    scrollToSection('generate');
   };
 
   const handleContactSubmit = async (e: React.FormEvent) => {
@@ -136,9 +149,9 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
-      {/* Top Bar Contract: [Brand wordmark] — [4-5 nav links] — [1 primary action] */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-        <div className="max-w-[1200px] mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <div className="max-w-[1400px] mx-auto px-6 h-16 flex items-center justify-between gap-6">
           <a
             href="#home"
             onClick={(e) => {
@@ -166,26 +179,20 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
             >
               Home
             </a>
-            <a
-              href="#about"
-              onClick={(e) => {
-                e.preventDefault();
-                scrollToSection('about');
-              }}
+            <button
+              type="button"
+              onClick={() => openStudioTab('generator')}
               className="hover:text-[#C8102E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              About Us
-            </a>
-            <a
-              href="#how-it-works"
-              onClick={(e) => {
-                e.preventDefault();
-                scrollToSection('how-it-works');
-              }}
+              ID Card Generator
+            </button>
+            <button
+              type="button"
+              onClick={() => openStudioTab('pdf-studio')}
               className="hover:text-[#C8102E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Issuance Process
-            </a>
+              PDF Studio
+            </button>
             <a
               href="#contact"
               onClick={(e) => {
@@ -201,11 +208,11 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => onNavigate('/admin/login')}
+              onClick={() => openStudioTab('generator')}
               className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              <Lock className="w-3.5 h-3.5" />
-              Admin Login
+              <IdCard className="w-3.5 h-3.5" />
+              Generate ID Card
             </button>
             <button
               type="button"
@@ -229,17 +236,24 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('about')}
-              className="block w-full text-left py-2 text-sm font-medium text-slate-700"
+              onClick={() => openStudioTab('generator')}
+              className="block w-full text-left py-2 text-sm font-semibold text-[#C8102E]"
             >
-              About Us
+              ID Card Generator
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('how-it-works')}
+              onClick={() => openStudioTab('pdf-studio')}
+              className="block w-full text-left py-2 text-sm font-semibold text-[#5B047B]"
+            >
+              PDF Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => openStudioTab('registry')}
               className="block w-full text-left py-2 text-sm font-medium text-slate-700"
             >
-              Issuance Process
+              Issued Cards &amp; Analytics
             </button>
             <button
               type="button"
@@ -248,16 +262,6 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
             >
               Contact
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                onNavigate('/admin/login');
-              }}
-              className="block w-full text-left py-2 text-sm font-semibold text-[#C8102E]"
-            >
-              Admin Login
-            </button>
           </div>
         )}
       </header>
@@ -265,7 +269,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
       <main className="flex-1">
         {/* Hero Section */}
         <section id="home" className="border-b border-slate-200 bg-white">
-          <div className="max-w-[1200px] mx-auto px-6 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div className="max-w-[1200px] mx-auto px-6 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-7 space-y-6">
               <p className="text-sm font-semibold text-[#5B047B]">
                 Odisha State Labour Co-operative Society · Bhubaneswar
@@ -274,36 +278,34 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                 className="font-display font-bold tracking-tight text-slate-900 leading-[1.08]"
                 style={{ fontSize: 'clamp(2.25rem, 4vw, 3.5rem)', textWrap: 'balance' }}
               >
-                OSLCS Automatic Employee ID Card Generator
+                OSLCS Direct ID Card &amp; PDF Studio
               </h1>
               <p className="text-lg text-slate-600 leading-relaxed max-w-xl">
-                Official employee identity cards for{' '}
+                Generate official{' '}
                 <strong className="font-semibold text-slate-900">
                   Odisha State Labour Co-operative Society
                 </strong>{' '}
-                are created and generated exclusively through the authorized Administrative Portal with
-                unique sequential code issuance.
+                employee ID cards and edit documents in PDF Studio using a single authorization code—no
+                login screens or extra accounts.
               </p>
 
               <div className="pt-2 flex flex-wrap items-center gap-4">
                 <button
                   type="button"
-                  onClick={() => onNavigate('/admin/login')}
+                  onClick={() => openStudioTab('generator')}
                   className="inline-flex items-center gap-2.5 px-6 py-3.5 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <IdCard className="w-4 h-4" />
-                  ADMIN LOGIN TO GENERATE ID CARD
+                  GENERATE ID CARD DIRECTLY
                 </button>
-                <a
-                  href="#how-it-works"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    scrollToSection('how-it-works');
-                  }}
-                  className="px-5 py-3.5 text-sm font-semibold text-[#5B047B] border border-slate-200 hover:border-[#5B047B]/40 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                <button
+                  type="button"
+                  onClick={() => openStudioTab('pdf-studio')}
+                  className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-[#5B047B] border border-slate-300 hover:border-[#5B047B]/50 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  View Process
-                </a>
+                  <FileText className="w-4 h-4" />
+                  Open PDF Studio
+                </button>
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
@@ -311,7 +313,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-tabular">Code Series: OSLCS2024/10119+</span>
                 <span aria-hidden="true">·</span>
-                <span>Admin-Authorized Issuance Only</span>
+                <span>Single Access Code Protected</span>
               </div>
             </div>
 
@@ -330,7 +332,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                     Odisha State Labour Co-operative Society
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Sample ID Card Preview · Admin-Issued Official Card
+                    Sample ID Card Preview · Official Card Template
                   </p>
                 </div>
               </div>
@@ -338,16 +340,43 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
           </div>
         </section>
 
+        {/* Direct ID Card Generator & PDF Studio Workspace */}
+        <section id="generate" className="border-b border-slate-200 bg-slate-50">
+          <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold text-[#C8102E]">
+                  Single-Code Workspace · Direct Issuance &amp; PDF Editing
+                </p>
+                <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+                  OSLCS ID Card Generator &amp; PDF Management Studio
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500 font-mono-tabular">
+                Swarup Kumar Rout · Add. Secretary
+              </p>
+            </div>
+
+            <DirectStudioWorkspace
+              accessSession={accessSession}
+              activeTab={studioTab}
+              onChangeTab={setStudioTab}
+              onUnlocked={onUnlocked}
+              onLock={onLock}
+            />
+          </div>
+        </section>
+
         {/* How It Works Section */}
-        <section id="how-it-works" className="border-b border-slate-200 bg-slate-50/70">
+        <section id="how-it-works" className="border-b border-slate-200 bg-white">
           <div className="max-w-[1200px] mx-auto px-6 py-16">
             <div className="max-w-2xl mb-10">
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                 Official Issuance Process
               </h2>
               <p className="mt-2 text-sm sm:text-base text-slate-600">
-                Every employee ID card is verified, coded, and generated exclusively by the OSLCS
-                administrator in five controlled steps.
+                Every employee ID card is coded, generated, and recorded in the official registry in
+                five streamlined steps.
               </p>
             </div>
 
@@ -355,7 +384,7 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
               {HOW_IT_WORKS_STEPS.map((item) => (
                 <div
                   key={item.step}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
+                  className="bg-slate-50 border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
                 >
                   <div>
                     <span className="text-sm font-bold font-mono-tabular text-[#C8102E]">
@@ -370,56 +399,6 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                   </div>
                 </div>
               ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Admin-Only Issuance Access Notice */}
-        <section id="generate" className="border-b border-slate-200 bg-white">
-          <div className="max-w-[1200px] mx-auto px-6 py-16">
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-8 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-8 space-y-3">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#5B047B]">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Restricted Administrative Access</span>
-                </div>
-                <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                  ID Card Creation &amp; Generation Is Admin-Only
-                </h2>
-                <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
-                  To preserve sequential employee code integrity (starting from{' '}
-                  <span className="font-mono-tabular font-semibold text-slate-900">
-                    OSLCS2024/10119
-                  </span>
-                  ) and prevent unauthorized card generation, only the verified Odisha State Labour
-                  Co-operative Society administrator can create employee records and generate official
-                  ID cards.
-                </p>
-                {focusGeneratorInitially && (
-                  <p className="text-xs font-medium text-[#C8102E]">
-                    Please sign in via the Administrator Portal to create or download an employee ID
-                    card.
-                  </p>
-                )}
-              </div>
-
-              <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-3 lg:items-end">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/admin/login')}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] rounded-lg transition-colors whitespace-nowrap"
-                >
-                  <Lock className="w-4 h-4" />
-                  Open Admin Portal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollToSection('contact')}
-                  className="inline-flex items-center justify-center px-5 py-3 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Contact Head Office
-                </button>
-              </div>
             </div>
           </div>
         </section>
@@ -444,17 +423,17 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
                   Sequential Code Integrity
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Every administrator-issued registration receives a non-duplicating sequential
-                  employee code continuing from OSLCS2024/10119 with timestamped audit logging.
+                  Every registration receives a non-duplicating sequential employee code continuing
+                  from OSLCS2024/10119 with timestamped audit logging.
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6">
                 <h3 className="text-base font-semibold text-slate-900">
-                  Authorized Official Issuance
+                  Built-in PDF Management Studio
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Official Odisha State Labour Co-operative Society ID cards are generated in
-                  high-resolution PNG, PDF, and print formats exclusively by authorized administration.
+                  Edit PDF text, adjust logos, merge, split, rotate, watermark, compress, and export
+                  official documents cleanly inside the same single-code workspace.
                 </p>
               </div>
             </div>
@@ -587,26 +566,20 @@ export function PublicPortal({ onNavigate, focusGeneratorInitially }: PublicPort
             </div>
           </div>
           <div className="flex items-center gap-5">
-            <a
-              href="#how-it-works"
-              onClick={(e) => {
-                e.preventDefault();
-                scrollToSection('how-it-works');
-              }}
+            <button
+              type="button"
+              onClick={() => openStudioTab('generator')}
               className="hover:text-slate-900"
             >
-              Issuance Process
-            </a>
-            <a
-              href="/admin/login"
-              onClick={(e) => {
-                e.preventDefault();
-                onNavigate('/admin/login');
-              }}
+              ID Card Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => openStudioTab('pdf-studio')}
               className="hover:text-slate-900"
             >
-              Admin Portal
-            </a>
+              PDF Studio
+            </button>
             <span>© {new Date().getFullYear()} Odisha State Labour Co-operative Society</span>
           </div>
         </div>

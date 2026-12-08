@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AdminLogin } from './components/AdminLogin';
+import type { StudioTab } from './components/DirectStudioWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicPortal } from './components/PublicPortal';
 import { setRegistryAuthToken } from './lib/firestoreService';
@@ -13,21 +12,12 @@ function normalizeRoute(pathname: string): string {
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => normalizeRoute(window.location.pathname));
-  // Keep admin session strictly in JS memory (never in localStorage/sessionStorage)
-  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  // Keep access session token strictly in JS memory (never in localStorage/sessionStorage)
+  const [accessSession, setAccessSession] = useState<AdminSession | null>(null);
 
   useEffect(() => {
-    setRegistryAuthToken(adminSession?.token || null);
-  }, [adminSession]);
-
-  const navigate = useCallback((targetPath: string) => {
-    const clean = normalizeRoute(targetPath);
-    if (normalizeRoute(window.location.pathname) !== clean) {
-      window.history.pushState({}, '', clean);
-    }
-    setRoute(clean);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+    setRegistryAuthToken(accessSession?.token || null);
+  }, [accessSession]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -37,19 +27,24 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleLoginSuccess = useCallback((session: AdminSession) => {
+  const handleUnlocked = useCallback((session: AdminSession) => {
     setRegistryAuthToken(session.token);
-    setAdminSession(session);
+    setAccessSession(session);
   }, []);
 
-  const handleLogout = useCallback(() => {
+  const handleLock = useCallback(() => {
     setRegistryAuthToken(null);
-    setAdminSession(null);
+    setAccessSession(null);
   }, []);
 
-  // Scroll smoothly to generator section when navigating directly to /generate
+  // Scroll smoothly to the direct studio section when visiting /generate, /pdf-studio, or legacy /admin routes
   useEffect(() => {
-    if (route === '/generate') {
+    if (
+      route === '/generate' ||
+      route === '/pdf-studio' ||
+      route === '/admin' ||
+      route === '/admin/login'
+    ) {
       const timer = setTimeout(() => {
         document.getElementById('generate')?.scrollIntoView({ behavior: 'smooth' });
       }, 80);
@@ -57,40 +52,21 @@ export default function App() {
     }
   }, [route]);
 
-  const renderContent = () => {
-    if (route === '/admin/login') {
-      if (adminSession) {
-        return (
-          <AdminDashboard
-            session={adminSession}
-            onLogout={handleLogout}
-            onNavigate={navigate}
-          />
-        );
-      }
-      return <AdminLogin onLoginSuccess={handleLoginSuccess} onNavigate={navigate} />;
-    }
+  const initialStudioTab: StudioTab =
+    route === '/pdf-studio'
+      ? 'pdf-studio'
+      : route === '/admin'
+        ? 'registry'
+        : 'generator';
 
-    if (route === '/admin') {
-      if (!adminSession) {
-        return <AdminLogin onLoginSuccess={handleLoginSuccess} onNavigate={navigate} />;
-      }
-      return (
-        <AdminDashboard
-          session={adminSession}
-          onLogout={handleLogout}
-          onNavigate={navigate}
-        />
-      );
-    }
-
-    return (
+  return (
+    <ErrorBoundary>
       <PublicPortal
-        onNavigate={navigate}
-        focusGeneratorInitially={route === '/generate'}
+        accessSession={accessSession}
+        initialStudioTab={initialStudioTab}
+        onUnlocked={handleUnlocked}
+        onLock={handleLock}
       />
-    );
-  };
-
-  return <ErrorBoundary>{renderContent()}</ErrorBoundary>;
+    </ErrorBoundary>
+  );
 }

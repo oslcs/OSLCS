@@ -6,6 +6,7 @@ import type {
   DownloadRecord,
   EmployeeRecord,
 } from '../types/oslcs';
+import { LOCAL_VAULT_SESSION_TOKEN } from './localAccessVault';
 
 const IDB_NAME = 'oslcs_registry_db';
 const IDB_VERSION = 1;
@@ -26,6 +27,8 @@ export function setRegistryAuthToken(token: string | null): void {
   activeAuthToken = token;
   if (!token) {
     serverPersistent = null;
+  } else if (token === LOCAL_VAULT_SESSION_TOKEN) {
+    serverPersistent = false;
   }
 }
 
@@ -230,14 +233,23 @@ async function notifyAllSubscribers(): Promise<void> {
 }
 
 async function fetchServerRegistryIfPersistent(): Promise<boolean> {
-  if (!activeAuthToken) return false;
+  if (!activeAuthToken || activeAuthToken === LOCAL_VAULT_SESSION_TOKEN) {
+    serverPersistent = false;
+    return false;
+  }
   try {
     const resp = await fetch('/api/registry', {
       headers: { Authorization: `Bearer ${activeAuthToken}` },
     });
-    if (!resp.ok) return false;
+    if (!resp.ok) {
+      serverPersistent = false;
+      return false;
+    }
     const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return false;
+    if (!contentType.includes('application/json')) {
+      serverPersistent = false;
+      return false;
+    }
     const data = (await resp.json()) as {
       persistent?: boolean;
       nextSequence?: number;
@@ -257,6 +269,7 @@ async function fetchServerRegistryIfPersistent(): Promise<boolean> {
     }
     return false;
   } catch {
+    serverPersistent = false;
     return false;
   }
 }
@@ -290,8 +303,13 @@ export async function submitEmployeeApplication(
     throw new Error('Please upload a valid employee photograph.');
   }
 
+  // Resolve whether backend has persistent disk storage before dispatching
+  if (activeAuthToken && activeAuthToken !== LOCAL_VAULT_SESSION_TOKEN && serverPersistent === null) {
+    await fetchServerRegistryIfPersistent();
+  }
+
   // Prefer persistent Node server storage when available
-  if (activeAuthToken && serverPersistent !== false) {
+  if (activeAuthToken && activeAuthToken !== LOCAL_VAULT_SESSION_TOKEN && serverPersistent) {
     try {
       const resp = await fetch('/api/registry/employees', {
         method: 'POST',

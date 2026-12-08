@@ -9,15 +9,15 @@ dotenv.config();
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
-const ADMIN_STORE_PATH = path.join(DATA_DIR, 'admin-auth.json');
+const ACCESS_STORE_PATH = path.join(DATA_DIR, 'admin-auth.json');
 const REGISTRY_STORE_PATH = path.join(DATA_DIR, 'oslcs-registry.json');
 const IN_MEMORY_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const SESSION_SECRET = process.env.SESSION_SECRET || IN_MEMORY_SESSION_SECRET;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const STARTING_SEQUENCE = 10119;
 
-interface StoredAdminAuth {
-  username: string;
+interface StoredAccessAuth {
+  username?: string;
   passwordHash: string;
   salt: string;
   createdAt: string;
@@ -25,7 +25,7 @@ interface StoredAdminAuth {
 }
 
 interface SessionPayload {
-  username: string;
+  scope: 'studio';
   iat: number;
   exp: number;
   jti: string;
@@ -87,8 +87,8 @@ const contactMessages: Array<{
   createdAt: string;
 }> = [];
 
-function hashPassword(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
+function hashSecret(secret: string, salt: string): string {
+  return crypto.scryptSync(secret, salt, 64).toString('hex');
 }
 
 function timingSafeHexEqual(aHex: string, bHex: string): boolean {
@@ -104,23 +104,28 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-function readStoredAdmin(): StoredAdminAuth | null {
+function readStoredAccess(): StoredAccessAuth | null {
   try {
-    if (!fs.existsSync(ADMIN_STORE_PATH)) return null;
-    const raw = fs.readFileSync(ADMIN_STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as StoredAdminAuth;
-    if (!parsed.username || !parsed.passwordHash || !parsed.salt) return null;
+    if (!fs.existsSync(ACCESS_STORE_PATH)) return null;
+    const raw = fs.readFileSync(ACCESS_STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as StoredAccessAuth;
+    if (!parsed.passwordHash || !parsed.salt) return null;
     return parsed;
   } catch {
     return null;
   }
 }
 
-function writeStoredAdmin(record: StoredAdminAuth): void {
+function writeStoredAccess(record: StoredAccessAuth): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(ADMIN_STORE_PATH, JSON.stringify(record, null, 2), { mode: 0o600 });
+  fs.writeFileSync(ACCESS_STORE_PATH, JSON.stringify(record, null, 2), { mode: 0o600 });
+}
+
+function getEnvAccessCode(): string | null {
+  const code = (process.env.ACCESS_CODE || process.env.ADMIN_PASSCODE || '').trim();
+  return code || null;
 }
 
 function readStoredRegistry(): StoredRegistry {
@@ -173,34 +178,10 @@ function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
-function appendLoginAudit(username: string): void {
-  try {
-    const reg = readStoredRegistry();
-    reg.activityLogs.unshift({
-      id: generateId('log'),
-      action: 'ADMIN_LOGIN',
-      actor: username.slice(0, 120),
-      details: 'Administrator authenticated to OSLCS Management Console.',
-      createdAt: new Date().toISOString(),
-    });
-    if (reg.activityLogs.length > 1000) reg.activityLogs.length = 1000;
-    writeStoredRegistry(reg);
-  } catch {
-    // Non-fatal audit log write error
-  }
-}
-
-function getEnvAdminConfig(): { username: string; passcode: string } | null {
-  const passcode = (process.env.ADMIN_PASSCODE || '').trim();
-  if (!passcode) return null;
-  const username = (process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
-  return { username, passcode };
-}
-
-function signSessionToken(username: string): string {
+function signSessionToken(): string {
   const now = Date.now();
   const payload: SessionPayload = {
-    username,
+    scope: 'studio',
     iat: now,
     exp: now + SESSION_TTL_MS,
     jti: crypto.randomUUID(),
@@ -225,7 +206,7 @@ function verifySessionToken(token: string): SessionPayload | null {
   if (!timingSafeStringEqual(signature, expectedSig)) return null;
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!payload.username || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
+    if (payload.scope !== 'studio' || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
       return null;
     }
     return payload;
@@ -240,24 +221,22 @@ function extractBearerToken(req: express.Request): string | null {
   return header.slice('Bearer '.length).trim();
 }
 
-function requireAdminSession(
+function requireAccessSession(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
 ): void {
   const token = extractBearerToken(req);
   if (!token) {
-    res.status(401).json({ error: 'Authentication required.' });
+    res.status(401).json({ error: 'Access code required. Please enter and apply the access code.' });
     return;
   }
   const session = verifySessionToken(token);
   if (!session) {
-    res.status(401).json({ error: 'Session expired or invalid.' });
+    res.status(401).json({ error: 'Access session expired or invalid. Please re-enter the access code.' });
     return;
   }
-  (req as express.Request & { adminSession?: SessionPayload; adminToken?: string }).adminSession =
-    session;
-  (req as express.Request & { adminToken?: string }).adminToken = token;
+  (req as express.Request & { accessToken?: string }).accessToken = token;
   next();
 }
 
@@ -269,174 +248,133 @@ async function startServer() {
     res.json({ ok: true, service: 'oslcs-id-portal' });
   });
 
-  app.get('/api/admin/status', (_req, res) => {
-    const envConfig = getEnvAdminConfig();
-    if (envConfig) {
-      res.json({
-        initialized: true,
-        envManaged: true,
-        usernameHint: envConfig.username,
-      });
+  // Single Access Code Authentication Endpoints (no username/login clutter)
+  app.get('/api/access/status', (_req, res) => {
+    const envCode = getEnvAccessCode();
+    if (envCode) {
+      res.json({ initialized: true, envManaged: true, persistentAuth: true });
       return;
     }
-    const stored = readStoredAdmin();
-    res.json({
-      initialized: Boolean(stored),
-      envManaged: false,
-      usernameHint: stored ? stored.username : null,
-    });
+    const stored = readStoredAccess();
+    res.json({ initialized: Boolean(stored), envManaged: false, persistentAuth: true });
   });
 
-  app.post('/api/admin/claim', (req, res) => {
-    const envConfig = getEnvAdminConfig();
-    if (envConfig) {
+  app.post('/api/access/setup', (req, res) => {
+    const envCode = getEnvAccessCode();
+    if (envCode) {
       res.status(403).json({
-        error: 'Administrator credentials are already managed via environment secrets.',
+        error: 'Access code is already configured via environment secrets.',
       });
       return;
     }
-    const existing = readStoredAdmin();
-    if (existing) {
+    if (readStoredAccess()) {
       res.status(409).json({
-        error: 'Administrator account has already been initialized. Please sign in.',
+        error: 'Access code is already initialized. Enter your access code to unlock.',
       });
       return;
     }
 
-    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-
-    if (!/^[a-zA-Z0-9_.@-]{3,40}$/.test(username)) {
-      res.status(400).json({
-        error: 'Username must be 3–40 characters using letters, numbers, @, dots, underscores, or hyphens.',
-      });
-      return;
-    }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({
-        error: 'Password must be between 8 and 128 characters.',
-      });
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (code.length < 6 || code.length > 128) {
+      res.status(400).json({ error: 'Access code must be between 6 and 128 characters.' });
       return;
     }
 
     const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPassword(password, salt);
+    const passwordHash = hashSecret(code, salt);
     const nowIso = new Date().toISOString();
-    writeStoredAdmin({
-      username,
+    writeStoredAccess({
       passwordHash,
       salt,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
 
-    appendLoginAudit(username);
-    const token = signSessionToken(username);
-    res.status(201).json({ token, username });
+    const token = signSessionToken();
+    res.status(201).json({ token });
   });
 
-  app.post('/api/admin/login', (req, res) => {
-    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-
-    if (!username || !password) {
-      res.status(400).json({ error: 'Username and password are required.' });
+  app.post('/api/access/verify', (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!code) {
+      res.status(400).json({ error: 'Please enter the official access code.' });
       return;
     }
 
-    const envConfig = getEnvAdminConfig();
-    if (envConfig) {
-      const validUser = timingSafeStringEqual(
-        username.toLowerCase(),
-        envConfig.username.toLowerCase()
-      );
-      const validPass = timingSafeStringEqual(password, envConfig.passcode);
-      if (!validUser || !validPass) {
-        res.status(401).json({ error: 'Invalid administrator username or password.' });
+    const envCode = getEnvAccessCode();
+    if (envCode) {
+      if (!timingSafeStringEqual(code, envCode)) {
+        res.status(401).json({ error: 'Invalid access code. Only the authorized code unlocks ID Card & PDF Studio.' });
         return;
       }
-      appendLoginAudit(envConfig.username);
-      const token = signSessionToken(envConfig.username);
-      res.json({ token, username: envConfig.username });
+      const token = signSessionToken();
+      res.json({ token });
       return;
     }
 
-    const stored = readStoredAdmin();
+    const stored = readStoredAccess();
     if (!stored) {
       res.status(409).json({
-        error: 'Administrator account is not yet configured. Complete first-run setup.',
+        error: 'Access code is not configured yet. Complete one-time setup first.',
       });
       return;
     }
 
-    const validUser = timingSafeStringEqual(
-      username.toLowerCase(),
-      stored.username.toLowerCase()
-    );
-    const candidateHash = hashPassword(password, stored.salt);
-    const validPass = timingSafeHexEqual(candidateHash, stored.passwordHash);
-
-    if (!validUser || !validPass) {
-      res.status(401).json({ error: 'Invalid administrator username or password.' });
+    const candidateHash = hashSecret(code, stored.salt);
+    if (!timingSafeHexEqual(candidateHash, stored.passwordHash)) {
+      res.status(401).json({ error: 'Invalid access code. Only the authorized code unlocks ID Card & PDF Studio.' });
       return;
     }
 
-    appendLoginAudit(stored.username);
-    const token = signSessionToken(stored.username);
-    res.json({ token, username: stored.username });
+    const token = signSessionToken();
+    res.json({ token });
   });
 
-  app.get('/api/admin/session', requireAdminSession, (req, res) => {
-    const session = (req as express.Request & { adminSession?: SessionPayload }).adminSession;
-    res.json({ valid: true, username: session?.username });
+  app.get('/api/access/session', requireAccessSession, (_req, res) => {
+    res.json({ valid: true });
   });
 
-  app.post('/api/admin/logout', requireAdminSession, (req, res) => {
-    const token = (req as express.Request & { adminToken?: string }).adminToken;
-    if (token) {
-      revokedTokens.add(token);
-    }
+  app.post('/api/access/logout', requireAccessSession, (req, res) => {
+    const token = (req as express.Request & { accessToken?: string }).accessToken;
+    if (token) revokedTokens.add(token);
     res.json({ ok: true });
   });
 
-  app.post('/api/admin/change-password', requireAdminSession, (req, res) => {
-    const envConfig = getEnvAdminConfig();
-    if (envConfig) {
+  app.post('/api/access/change-code', requireAccessSession, (req, res) => {
+    if (getEnvAccessCode()) {
       res.status(400).json({
-        error: 'Password is managed via ADMIN_PASSCODE environment secret. Update it in Settings -> Secrets.',
+        error: 'Access code is managed via ACCESS_CODE / ADMIN_PASSCODE environment secret. Update it in Settings -> Secrets or Netlify Environment Variables.',
       });
       return;
     }
 
-    const stored = readStoredAdmin();
+    const stored = readStoredAccess();
     if (!stored) {
-      res.status(404).json({ error: 'Administrator record not found.' });
+      res.status(404).json({ error: 'Access code record not found.' });
       return;
     }
 
-    const currentPassword =
-      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
-    const newPassword =
-      typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    const currentCode = typeof req.body?.currentCode === 'string' ? req.body.currentCode.trim() : '';
+    const newCode = typeof req.body?.newCode === 'string' ? req.body.newCode.trim() : '';
 
-    if (!currentPassword || !newPassword) {
-      res.status(400).json({ error: 'Current password and new password are required.' });
+    if (!currentCode || !newCode) {
+      res.status(400).json({ error: 'Current access code and new access code are required.' });
       return;
     }
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    if (newCode.length < 6 || newCode.length > 128) {
+      res.status(400).json({ error: 'New access code must be between 6 and 128 characters.' });
       return;
     }
 
-    const currentHash = hashPassword(currentPassword, stored.salt);
+    const currentHash = hashSecret(currentCode, stored.salt);
     if (!timingSafeHexEqual(currentHash, stored.passwordHash)) {
-      res.status(401).json({ error: 'Current password is incorrect.' });
+      res.status(401).json({ error: 'Current access code is incorrect.' });
       return;
     }
 
     const nextSalt = crypto.randomBytes(16).toString('hex');
-    const nextHash = hashPassword(newPassword, nextSalt);
-    writeStoredAdmin({
+    const nextHash = hashSecret(newCode, nextSalt);
+    writeStoredAccess({
       ...stored,
       passwordHash: nextHash,
       salt: nextSalt,
@@ -446,8 +384,8 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Protected Single-Admin Employee Registry & Audit Log API
-  app.get('/api/registry', requireAdminSession, (_req, res) => {
+  // Protected Employee Registry & Audit Log API
+  app.get('/api/registry', requireAccessSession, (_req, res) => {
     const registry = readStoredRegistry();
     res.json({
       persistent: true,
@@ -458,7 +396,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/registry/employees', requireAdminSession, (req, res) => {
+  app.post('/api/registry/employees', requireAccessSession, (req, res) => {
     const fullName =
       typeof req.body?.fullName === 'string'
         ? req.body.fullName.trim().replace(/\s+/g, ' ')
@@ -545,7 +483,7 @@ async function startServer() {
     res.status(201).json({ employee, nextSequence: registry.nextSequence });
   });
 
-  app.patch('/api/registry/employees/:id/status', requireAdminSession, (req, res) => {
+  app.patch('/api/registry/employees/:id/status', requireAccessSession, (req, res) => {
     const id = req.params.id;
     const status = req.body?.status;
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 240) : '';
@@ -598,7 +536,7 @@ async function startServer() {
     res.json({ employee: target });
   });
 
-  app.delete('/api/registry/employees/:id', requireAdminSession, (req, res) => {
+  app.delete('/api/registry/employees/:id', requireAccessSession, (req, res) => {
     const id = req.params.id;
     const actor =
       typeof req.body?.actor === 'string' && req.body.actor.trim()
@@ -633,7 +571,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/registry/downloads', requireAdminSession, (req, res) => {
+  app.post('/api/registry/downloads', requireAccessSession, (req, res) => {
     const employeeId = typeof req.body?.employeeId === 'string' ? req.body.employeeId.slice(0, 128) : '';
     const employeeCode =
       typeof req.body?.employeeCode === 'string' ? req.body.employeeCode.slice(0, 40) : '';
