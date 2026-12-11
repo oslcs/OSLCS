@@ -12,7 +12,9 @@ import {
   IdCard,
   KeyRound,
   Lock,
+  LogOut,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -25,10 +27,16 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  changeLocalAdminCredentials,
+  LOCAL_ADMIN_VAULT_TOKEN,
+} from '../lib/adminAuthVault';
+import {
   approveEmployeeApplication,
   deleteEmployeeRecord,
+  getIssuanceCodeStatus,
   logCardDownload,
   rejectEmployeeApplication,
+  saveCustomIssuanceCode,
   submitEmployeeApplication,
   subscribeActivityLogs,
   subscribeDownloads,
@@ -42,20 +50,19 @@ import {
   renderIdCardDataUrl,
 } from '../lib/idCardCanvas';
 import { compressEmployeePhoto } from '../lib/imageUtils';
-import { changeLocalAccessCode, LOCAL_VAULT_SESSION_TOKEN } from '../lib/localAccessVault';
 import type {
   ActivityLogRecord,
   AdminSession,
   DownloadRecord,
   EmployeeRecord,
 } from '../types/oslcs';
-import { AccessCodeGate } from './AccessCodeGate';
 import { AdminAnalytics } from './AdminAnalytics';
+import { AdminAuthGate } from './AdminAuthGate';
 import { IdCardPreviewModal } from './IdCardPreviewModal';
 import { PdfStudio } from './PdfStudio';
 
-export type StudioTab = 'generator' | 'pdf-studio' | 'registry';
-type RegistrySubTab = 'employees' | 'analytics' | 'downloads' | 'activity';
+export type StudioTab = 'generator' | 'pdf-studio' | 'admin-panel';
+type AdminSubTab = 'employees' | 'analytics' | 'downloads' | 'activity';
 type StatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
 const DESIGNATION_SUGGESTIONS = [
@@ -68,24 +75,42 @@ const DESIGNATION_SUGGESTIONS = [
   'LABOUR COORDINATOR',
 ];
 
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function createVerificationCode(): string {
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes)
+    .map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length])
+    .join('');
+}
+
 interface DirectStudioWorkspaceProps {
-  accessSession: AdminSession | null;
+  adminSession: AdminSession | null;
   activeTab: StudioTab;
   onChangeTab: (tab: StudioTab) => void;
-  onUnlocked: (session: AdminSession) => void;
-  onLock: () => void;
+  onAdminLogin: (session: AdminSession) => void;
+  onAdminLogout: () => void;
 }
 
 export function DirectStudioWorkspace({
-  accessSession,
+  adminSession,
   activeTab,
   onChangeTab,
-  onUnlocked,
-  onLock,
+  onAdminLogin,
+  onAdminLogout,
 }: DirectStudioWorkspaceProps) {
-  const adminActorLabel = 'Swarup Kumar Rout (Add. Secretary)';
+  const defaultActorLabel = adminSession?.adminId
+    ? `${adminSession.adminId} (Admin)`
+    : 'Direct ID Portal';
 
-  // Live Registry state (loaded when unlocked)
+  // Admin Registry state (only loaded when signed into Admin Panel)
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
@@ -101,6 +126,24 @@ export function DirectStudioWorkspace({
     }, 4500);
   };
 
+  // Optional custom Issuance Code status (for the final step before ID CARD GENERATE)
+  const [customCodeEnabled, setCustomCodeEnabled] = useState(false);
+  const [liveConfirmCode, setLiveConfirmCode] = useState<string>(() => createVerificationCode());
+  const [finalCodeInput, setFinalCodeInput] = useState('');
+
+  // Admin Panel Issuance Code settings state
+  const [adminCodeInput, setAdminCodeInput] = useState('');
+  const [adminCodeBusy, setAdminCodeBusy] = useState(false);
+
+  // Change Admin ID / Password modal
+  const [showChangeCredsModal, setShowChangeCredsModal] = useState(false);
+  const [curPasswordInput, setCurPasswordInput] = useState('');
+  const [nextAdminIdInput, setNextAdminIdInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [credsBusy, setCredsBusy] = useState(false);
+  const [credsMsg, setCredsMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   // Direct ID Card Generator state
   const createPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [newFullName, setNewFullName] = useState('');
@@ -113,11 +156,10 @@ export function DirectStudioWorkspace({
   const [createFormError, setCreateFormError] = useState<string | null>(null);
   const [createdEmployee, setCreatedEmployee] = useState<EmployeeRecord | null>(null);
   const [generatedCardUrl, setGeneratedCardUrl] = useState<string | null>(null);
-  const [generatingCard, setGeneratingCard] = useState(false);
   const [createExportBusy, setCreateExportBusy] = useState<string | null>(null);
 
-  // Registry filters & modals
-  const [registrySubTab, setRegistrySubTab] = useState<RegistrySubTab>('employees');
+  // Admin Panel filters & modals
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>('employees');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [dateFilter, setDateFilter] = useState('');
@@ -129,20 +171,23 @@ export function DirectStudioWorkspace({
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [zipProgress, setZipProgress] = useState<{ done: number; total: number } | null>(null);
 
-  // Change Access Code modal
-  const [showChangeCodeModal, setShowChangeCodeModal] = useState(false);
-  const [currentCode, setCurrentCode] = useState('');
-  const [newCode, setNewCode] = useState('');
-  const [confirmNewCode, setConfirmNewCode] = useState('');
-  const [codeBusy, setCodeBusy] = useState(false);
-  const [codeMsg, setCodeMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
+  // Load issuance code requirement status openly on mount
   useEffect(() => {
-    if (!accessSession) {
+    void getIssuanceCodeStatus()
+      .then((res) => setCustomCodeEnabled(res.customEnabled))
+      .catch(() => {
+        // Default to automatic confirmation code
+      });
+  }, []);
+
+  // Load Admin Panel registry records strictly when authenticated as Admin
+  useEffect(() => {
+    if (!adminSession) {
       setEmployees([]);
       setDownloads([]);
       setActivityLogs([]);
       setDataLoading(false);
+      setDataError(null);
       return;
     }
 
@@ -175,7 +220,7 @@ export function DirectStudioWorkspace({
       unsubDownloads();
       unsubLogs();
     };
-  }, [accessSession]);
+  }, [adminSession]);
 
   const stats = useMemo(() => {
     const totalApplications = employees.length;
@@ -184,7 +229,7 @@ export function DirectStudioWorkspace({
     const rejected = employees.filter((e) => e.status === 'rejected').length;
     const totalDownloads = downloads.length;
     const uniqueCardEvents = new Set(downloads.map((d) => d.employeeId)).size;
-    const totalCardsGenerated = Math.max(approved, uniqueCardEvents, totalDownloads);
+    const totalCardsGenerated = Math.max(employees.length, approved, uniqueCardEvents);
 
     return {
       totalEmployees: approved,
@@ -241,7 +286,7 @@ export function DirectStudioWorkspace({
     }
   };
 
-  const handleCreateEmployee = async (e: React.FormEvent) => {
+  const handleGenerateIdCard = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creatingEmployee || newPhotoProcessing) return;
     setCreateFormError(null);
@@ -249,6 +294,7 @@ export function DirectStudioWorkspace({
     const trimmedName = newFullName.trim();
     const trimmedDesig = newDesignation.trim();
     const trimmedMobile = newMobileNumber.trim();
+    const trimmedCode = finalCodeInput.trim();
 
     if (trimmedName.length < 2 || trimmedName.length > 80) {
       setCreateFormError('Please enter Full Name (2 to 80 characters).');
@@ -263,7 +309,17 @@ export function DirectStudioWorkspace({
       return;
     }
     if (!newPhotoDataUrl) {
-      setCreateFormError('Please upload an employee photograph before creating the record.');
+      setCreateFormError('Please upload an employee photograph before generating the ID card.');
+      return;
+    }
+
+    if (!trimmedCode) {
+      setCreateFormError('Please enter the final ID Card Generation Code before clicking ID CARD GENERATE.');
+      return;
+    }
+
+    if (!customCodeEnabled && trimmedCode.toUpperCase() !== liveConfirmCode) {
+      setCreateFormError('Verification code does not match. Please enter the displayed 6-character code.');
       return;
     }
 
@@ -274,29 +330,22 @@ export function DirectStudioWorkspace({
         designation: trimmedDesig,
         mobileNumber: trimmedMobile,
         photoDataUrl: newPhotoDataUrl,
-        actor: adminActorLabel,
+        issuanceCode: trimmedCode,
+        actor: defaultActorLabel,
       });
+      const renderedUrl = await renderIdCardDataUrl(record, { watermark: false });
       setCreatedEmployee(record);
-      setGeneratedCardUrl(null);
-      showToast('success', `Issued unique code ${record.employeeCode} for ${record.fullName}.`);
+      setGeneratedCardUrl(renderedUrl);
+      setFinalCodeInput('');
+      setLiveConfirmCode(createVerificationCode());
+      showToast(
+        'success',
+        `ID Card Generated (${record.employeeCode}) for ${record.fullName}.`
+      );
     } catch (err) {
-      setCreateFormError(err instanceof Error ? err.message : 'Unable to save employee record.');
+      setCreateFormError(err instanceof Error ? err.message : 'Unable to generate ID card.');
     } finally {
       setCreatingEmployee(false);
-    }
-  };
-
-  const handleGenerateCard = async () => {
-    if (!createdEmployee) return;
-    setGeneratingCard(true);
-    setCreateFormError(null);
-    try {
-      const url = await renderIdCardDataUrl(createdEmployee, { watermark: false });
-      setGeneratedCardUrl(url);
-    } catch (err) {
-      setCreateFormError(err instanceof Error ? err.message : 'Failed to generate ID card.');
-    } finally {
-      setGeneratingCard(false);
     }
   };
 
@@ -317,7 +366,7 @@ export function DirectStudioWorkspace({
         employeeName: createdEmployee.fullName,
         format,
         cardType: 'OFFICIAL',
-        actor: adminActorLabel,
+        actor: defaultActorLabel,
       });
     } finally {
       setCreateExportBusy(null);
@@ -330,15 +379,128 @@ export function DirectStudioWorkspace({
     setNewMobileNumber('');
     setNewPhotoDataUrl('');
     setNewPhotoFileName('');
+    setFinalCodeInput('');
+    setLiveConfirmCode(createVerificationCode());
     setCreatedEmployee(null);
     setGeneratedCardUrl(null);
     setCreateFormError(null);
   };
 
+  const handleSaveCustomCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = adminCodeInput.trim();
+    if (trimmed.length < 4 || trimmed.length > 64) {
+      showToast('error', 'Custom generation code must be between 4 and 64 characters.');
+      return;
+    }
+    setAdminCodeBusy(true);
+    try {
+      const res = await saveCustomIssuanceCode(trimmed);
+      setCustomCodeEnabled(res.customEnabled);
+      setAdminCodeInput('');
+      showToast(
+        'success',
+        'Custom ID card generation code saved. Anyone generating an ID card must enter it on the last step.'
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to save generation code.');
+    } finally {
+      setAdminCodeBusy(false);
+    }
+  };
+
+  const handleClearCustomCode = async () => {
+    setAdminCodeBusy(true);
+    try {
+      const res = await saveCustomIssuanceCode('');
+      setCustomCodeEnabled(res.customEnabled);
+      setLiveConfirmCode(createVerificationCode());
+      showToast(
+        'success',
+        'Switched to automatic 6-character confirmation code on the final ID generation step.'
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to update code mode.');
+    } finally {
+      setAdminCodeBusy(false);
+    }
+  };
+
+  const handleAdminSignOut = async () => {
+    if (
+      adminSession &&
+      adminSession.mode !== 'local' &&
+      adminSession.token !== LOCAL_ADMIN_VAULT_TOKEN
+    ) {
+      try {
+        await fetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminSession.token}` },
+        });
+      } catch {
+        // Ignore network errors on sign out
+      }
+    }
+    onAdminLogout();
+  };
+
+  const handleChangeAdminCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession) return;
+    setCredsMsg(null);
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setCredsMsg({ type: 'error', text: 'New passwords do not match.' });
+      return;
+    }
+    setCredsBusy(true);
+    try {
+      let updatedId = nextAdminIdInput.trim() || adminSession.adminId;
+      if (adminSession.mode === 'local' || adminSession.token === LOCAL_ADMIN_VAULT_TOKEN) {
+        const res = await changeLocalAdminCredentials(
+          curPasswordInput,
+          updatedId,
+          newPasswordInput
+        );
+        updatedId = res.adminId;
+      } else {
+        const resp = await fetch('/api/admin/change-credentials', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminSession.token}`,
+          },
+          body: JSON.stringify({
+            currentPassword: curPasswordInput,
+            newAdminId: updatedId,
+            newPassword: newPasswordInput,
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; adminId?: string; error?: string };
+        if (!resp.ok) {
+          throw new Error(data.error || 'Unable to update Admin credentials.');
+        }
+        if (data.adminId) updatedId = data.adminId;
+      }
+
+      onAdminLogin({ ...adminSession, adminId: updatedId });
+      setCredsMsg({ type: 'success', text: 'Admin ID and password updated successfully.' });
+      setCurPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+    } catch (err) {
+      setCredsMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update Admin credentials.',
+      });
+    } finally {
+      setCredsBusy(false);
+    }
+  };
+
   const handleApprove = async (emp: EmployeeRecord) => {
     setActionBusyId(emp.id);
     try {
-      await approveEmployeeApplication(emp, adminActorLabel);
+      await approveEmployeeApplication(emp, defaultActorLabel);
       showToast('success', `Approved ${emp.employeeCode} (${emp.fullName}).`);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Approval failed.');
@@ -352,7 +514,7 @@ export function DirectStudioWorkspace({
     if (!rejectTarget) return;
     setActionBusyId(rejectTarget.id);
     try {
-      await rejectEmployeeApplication(rejectTarget, rejectReason, adminActorLabel);
+      await rejectEmployeeApplication(rejectTarget, rejectReason, defaultActorLabel);
       showToast('success', `Rejected application ${rejectTarget.applicationNumber}.`);
       setRejectTarget(null);
       setRejectReason('');
@@ -367,7 +529,7 @@ export function DirectStudioWorkspace({
     if (!deleteTarget) return;
     setActionBusyId(deleteTarget.id);
     try {
-      await deleteEmployeeRecord(deleteTarget, adminActorLabel);
+      await deleteEmployeeRecord(deleteTarget, defaultActorLabel);
       showToast('success', `Deleted record ${deleteTarget.employeeCode}.`);
       setDeleteTarget(null);
     } catch (err) {
@@ -392,7 +554,7 @@ export function DirectStudioWorkspace({
         employeeName: emp.fullName,
         format,
         cardType: isOfficial ? 'OFFICIAL' : 'PREVIEW',
-        actor: adminActorLabel,
+        actor: defaultActorLabel,
       });
       showToast('success', `Downloaded ${format} for ${emp.employeeCode}.`);
     } catch (err) {
@@ -418,7 +580,7 @@ export function DirectStudioWorkspace({
         employeeName: 'All Approved Employees',
         format: 'ZIP',
         cardType: 'OFFICIAL',
-        actor: adminActorLabel,
+        actor: defaultActorLabel,
       });
       showToast('success', `Downloaded ZIP archive with ${approvedEmployees.length} official cards.`);
     } catch (err) {
@@ -428,80 +590,21 @@ export function DirectStudioWorkspace({
     }
   };
 
-  const handleLockStudio = async () => {
-    if (
-      accessSession &&
-      accessSession.mode !== 'local' &&
-      accessSession.token !== LOCAL_VAULT_SESSION_TOKEN
-    ) {
-      try {
-        await fetch('/api/access/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessSession.token}` },
-        });
-      } catch {
-        // Ignore network cleanup failures
-      }
-    }
-    onLock();
-  };
-
-  const handleChangeAccessCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accessSession) return;
-    setCodeMsg(null);
-    if (newCode !== confirmNewCode) {
-      setCodeMsg({ type: 'error', text: 'New access codes do not match.' });
-      return;
-    }
-    setCodeBusy(true);
-    try {
-      if (accessSession.mode === 'local' || accessSession.token === LOCAL_VAULT_SESSION_TOKEN) {
-        await changeLocalAccessCode(currentCode, newCode);
-      } else {
-        const resp = await fetch('/api/access/change-code', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessSession.token}`,
-          },
-          body: JSON.stringify({ currentCode, newCode }),
-        });
-        const data = (await resp.json()) as { ok?: boolean; error?: string };
-        if (!resp.ok) {
-          throw new Error(data.error || 'Unable to update access code.');
-        }
-      }
-      setCodeMsg({ type: 'success', text: 'Single access code updated successfully.' });
-      setCurrentCode('');
-      setNewCode('');
-      setConfirmNewCode('');
-    } catch (err) {
-      setCodeMsg({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to change access code.',
-      });
-    } finally {
-      setCodeBusy(false);
-    }
-  };
-
   const tabMeta: Array<{ id: StudioTab; label: string; icon: typeof IdCard }> = [
     { id: 'generator', label: 'Direct ID Card Generator', icon: UserPlus },
     { id: 'pdf-studio', label: 'PDF Studio & Editor', icon: FileText },
-    { id: 'registry', label: 'Issued Cards & Analytics', icon: Users },
+    { id: 'admin-panel', label: 'Admin Panel', icon: BarChart3 },
   ];
-
-  const activeTabLabel = tabMeta.find((t) => t.id === activeTab)?.label || 'Studio';
 
   return (
     <div className="space-y-6">
-      {/* Studio Top Bar: Direct Tab Switcher + Access Status */}
+      {/* Studio Top Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           {tabMeta.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
+            const isAdminTab = tab.id === 'admin-panel';
             return (
               <button
                 key={tab.id}
@@ -515,42 +618,31 @@ export function DirectStudioWorkspace({
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{tab.label}</span>
+                {isAdminTab && !adminSession && <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />}
+                {isAdminTab && adminSession && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[11px] font-mono-tabular rounded-md ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {stats.totalCardsGenerated}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {accessSession ? (
-            <>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Access Code Active
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setCodeMsg(null);
-                  setShowChangeCodeModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                Change Code
-              </button>
-              <button
-                type="button"
-                onClick={handleLockStudio}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg transition-colors"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Lock
-              </button>
-            </>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          {adminSession ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Admin Signed In: {adminSession.adminId}
+            </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#C8102E] bg-red-50 border border-red-200 rounded-lg">
-              <Lock className="w-3.5 h-3.5" />
-              Enter Access Code Below
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium bg-slate-50 border border-slate-200 rounded-lg">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+              ID Generator &amp; PDF Studio Open · Admin Panel Protected
             </span>
           )}
         </div>
@@ -576,10 +668,7 @@ export function DirectStudioWorkspace({
         </div>
       )}
 
-      {/* Gate ALL generation, PDF editing, and registry controls behind single Access Code */}
-      {!accessSession ? (
-        <AccessCodeGate onUnlocked={onUnlocked} targetLabel={activeTabLabel} />
-      ) : activeTab === 'generator' ? (
+      {activeTab === 'generator' ? (
         <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
             <div>
@@ -587,15 +676,22 @@ export function DirectStudioWorkspace({
                 Direct Official ID Card Issuance · Starting Code OSLCS2024/10119
               </p>
               <h3 className="mt-1 text-xl font-bold text-slate-900">
-                Create Employee Record &amp; Generate ID Card
+                Create Employee Details &amp; Generate ID Card
               </h3>
             </div>
             <button
               type="button"
-              onClick={() => onChangeTab('registry')}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg self-start sm:self-auto"
+              onClick={() => onChangeTab('admin-panel')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg self-start sm:self-auto"
             >
-              View Issued Cards ({employees.length})
+              {!adminSession ? (
+                <Lock className="w-3.5 h-3.5 text-[#5B047B]" />
+              ) : (
+                <BarChart3 className="w-3.5 h-3.5 text-[#5B047B]" />
+              )}
+              {adminSession
+                ? `Open Admin Panel (${stats.totalCardsGenerated})`
+                : 'Admin Panel Login'}
             </button>
           </div>
 
@@ -608,9 +704,9 @@ export function DirectStudioWorkspace({
             </div>
           )}
 
-          {!createdEmployee ? (
+          {!createdEmployee || !generatedCardUrl ? (
             <form
-              onSubmit={handleCreateEmployee}
+              onSubmit={handleGenerateIdCard}
               className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
             >
               <div className="lg:col-span-7 space-y-5">
@@ -690,17 +786,68 @@ export function DirectStudioWorkspace({
                   />
                 </div>
 
-                <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100">
+                {/* Final Step Code Box right before ID CARD GENERATE */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="final-generation-code"
+                      className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900"
+                    >
+                      <KeyRound className="w-4 h-4 text-[#5B047B]" />
+                      Final Step: Enter Generation Code <span className="text-[#C8102E]">*</span>
+                    </label>
+                    {!customCodeEnabled ? (
+                      <div className="flex items-center gap-2">
+                        <span className="px-3 py-1 text-sm font-bold font-mono-tabular tracking-widest bg-white border border-slate-300 rounded-md text-[#5B047B] select-all">
+                          {liveConfirmCode}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLiveConfirmCode(createVerificationCode())}
+                          title="Generate new code"
+                          className="p-1.5 text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-md"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-semibold text-[#5B047B]">
+                        Custom Admin Code Required
+                      </span>
+                    )}
+                  </div>
+
+                  <input
+                    id="final-generation-code"
+                    type={customCodeEnabled ? 'password' : 'text'}
+                    required
+                    value={finalCodeInput}
+                    onChange={(e) => setFinalCodeInput(e.target.value)}
+                    placeholder={
+                      customCodeEnabled
+                        ? 'Enter the Admin Panel generation code'
+                        : `Type code "${liveConfirmCode}" to confirm ID generation`
+                    }
+                    className="w-full px-4 py-2.5 text-sm font-mono-tabular tracking-wider text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C8102E]/30 focus:border-[#C8102E]"
+                  />
                   <p className="text-xs text-slate-500">
-                    Automatically assigns the next unique sequential code starting from
-                    OSLCS2024/10119.
+                    {customCodeEnabled
+                      ? 'Enter the custom code set in the Admin Panel, then click ID CARD GENERATE.'
+                      : 'Enter the verification code shown above, then click ID CARD GENERATE to issue the next OSLCS2024/10119+ card.'}
+                  </p>
+                </div>
+
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-4">
+                  <p className="text-xs text-slate-500">
+                    Assigns sequential code from OSLCS2024/10119 and records in Admin Panel.
                   </p>
                   <button
                     type="submit"
                     disabled={creatingEmployee || newPhotoProcessing}
-                    className="px-6 py-3 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
-                    {creatingEmployee ? 'Issuing Employee ID...' : 'PUBLISH DETAILS'}
+                    <IdCard className="w-4 h-4" />
+                    {creatingEmployee ? 'Generating ID Card...' : 'ID CARD GENERATE'}
                   </button>
                 </div>
               </div>
@@ -739,7 +886,7 @@ export function DirectStudioWorkspace({
                       createPhotoInputRef.current?.click();
                     }
                   }}
-                  className="cursor-pointer bg-white border border-dashed border-slate-300 hover:border-[#5B047B] rounded-xl p-6 flex flex-col items-center justify-center text-center transition-colors min-h-[250px]"
+                  className="cursor-pointer bg-white border border-dashed border-slate-300 hover:border-[#5B047B] rounded-xl p-6 flex flex-col items-center justify-center text-center transition-colors min-h-[280px]"
                 >
                   {newPhotoProcessing ? (
                     <p className="text-sm text-slate-600">Optimizing photograph...</p>
@@ -780,11 +927,11 @@ export function DirectStudioWorkspace({
                   <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-lg font-bold text-slate-900">
-                      Employee Record Created &amp; Approved
+                      Official OSLCS ID Card Generated
                     </h4>
                     <p className="text-sm text-slate-600 mt-1">
-                      Click <strong>ID CARD GENERATE</strong> to compose and export the official
-                      Odisha State Labour Co-operative Society ID card.
+                      Employee record saved and recorded in the Admin Panel. Download PNG/PDF or
+                      print your card directly below.
                     </p>
                   </div>
                 </div>
@@ -803,7 +950,7 @@ export function DirectStudioWorkspace({
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs font-medium text-slate-500">Submitted At</p>
+                    <p className="text-xs font-medium text-slate-500">Issued At</p>
                     <p className="mt-1 text-xs font-mono-tabular text-slate-700">
                       {createdEmployee.submittedAt.toLocaleString('en-IN')}
                     </p>
@@ -811,7 +958,7 @@ export function DirectStudioWorkspace({
                   <div>
                     <p className="text-xs font-medium text-slate-500">Issuance Status</p>
                     <p className="mt-1 text-xs font-semibold text-emerald-700">
-                      Official Card Ready
+                      Approved &amp; Recorded
                     </p>
                   </div>
                 </div>
@@ -838,106 +985,140 @@ export function DirectStudioWorkspace({
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    disabled={generatingCard}
-                    onClick={handleGenerateCard}
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <IdCard className="w-4 h-4" />
-                    {generatingCard ? 'Generating Card...' : 'ID CARD GENERATE'}
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleResetCreateForm}
-                    className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#5B047B] hover:bg-[#490363] rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-4 h-4" />
                     Create Next ID Card
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab('admin-panel')}
+                    className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <BarChart3 className="w-4 h-4" />
+                    Admin Panel
                   </button>
                 </div>
               </div>
 
               <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-6 sm:p-8 flex flex-col items-center justify-center min-h-[420px]">
-                {!generatedCardUrl ? (
-                  <div className="text-center max-w-sm space-y-3">
-                    <div className="w-12 h-12 mx-auto rounded-lg bg-[#5B047B]/10 text-[#5B047B] flex items-center justify-center">
-                      <IdCard className="w-6 h-6" />
+                <div className="w-full flex flex-col items-center space-y-5">
+                  <img
+                    src={generatedCardUrl}
+                    alt={`Official OSLCS ID Card for ${createdEmployee.fullName}`}
+                    className="max-h-[440px] w-auto rounded-md border border-slate-300 shadow-sm"
+                  />
+                  {!previewEmployee && (
+                    <div id="oslcs-print-root" className="hidden">
+                      <img
+                        src={generatedCardUrl}
+                        alt={`Print OSLCS ID Card for ${createdEmployee.fullName}`}
+                      />
                     </div>
-                    <h4 className="text-base font-semibold text-slate-900">
-                      Ready to Render Official ID Card
-                    </h4>
-                    <p className="text-sm text-slate-600">
-                      Click <strong>ID CARD GENERATE</strong> to render the employee photo and
-                      details onto the official OSLCS template.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="w-full flex flex-col items-center space-y-5">
-                    <img
-                      src={generatedCardUrl}
-                      alt={`Official OSLCS ID Card for ${createdEmployee.fullName}`}
-                      className="max-h-[440px] w-auto rounded-md border border-slate-300 shadow-sm"
-                    />
-                    {!previewEmployee && (
-                      <div id="oslcs-print-root" className="hidden">
-                        <img
-                          src={generatedCardUrl}
-                          alt={`Print OSLCS ID Card for ${createdEmployee.fullName}`}
-                        />
-                      </div>
-                    )}
+                  )}
 
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewEmployee(createdEmployee)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Preview ID Card
-                      </button>
-                      <button
-                        type="button"
-                        disabled={createExportBusy !== null}
-                        onClick={() => handleCreatedCardExport('PNG')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#5B047B] hover:bg-[#490363] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Download PNG
-                      </button>
-                      <button
-                        type="button"
-                        disabled={createExportBusy !== null}
-                        onClick={() => handleCreatedCardExport('PDF')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Download PDF
-                      </button>
-                      <button
-                        type="button"
-                        disabled={createExportBusy !== null}
-                        onClick={() => handleCreatedCardExport('PRINT')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        Print ID Card
-                      </button>
-                    </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewEmployee(createdEmployee)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview ID Card
+                    </button>
+                    <button
+                      type="button"
+                      disabled={createExportBusy !== null}
+                      onClick={() => handleCreatedCardExport('PNG')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#5B047B] hover:bg-[#490363] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download PNG
+                    </button>
+                    <button
+                      type="button"
+                      disabled={createExportBusy !== null}
+                      onClick={() => handleCreatedCardExport('PDF')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Download PDF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={createExportBusy !== null}
+                      onClick={() => handleCreatedCardExport('PRINT')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print ID Card
+                    </button>
                   </div>
-                )}
+                </div>
               </div>
             </div>
           )}
         </section>
       ) : activeTab === 'pdf-studio' ? (
-        <PdfStudio adminActorLabel={adminActorLabel} onToast={showToast} />
+        <PdfStudio adminActorLabel={defaultActorLabel} onToast={showToast} />
+      ) : !adminSession ? (
+        <AdminAuthGate onAuthenticated={onAdminLogin} />
       ) : (
         <div className="space-y-6">
+          {/* Admin Session Control Strip */}
+          <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[#5B047B]/10 text-[#5B047B] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  OSLCS Admin Panel · {adminSession.adminId}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Monitor issued cards, downloads, employee records, and final-step generation code.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCredsMsg(null);
+                  setNextAdminIdInput(adminSession.adminId);
+                  setCurPasswordInput('');
+                  setNewPasswordInput('');
+                  setConfirmNewPasswordInput('');
+                  setShowChangeCredsModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Change Admin ID / Pass
+              </button>
+              <button
+                type="button"
+                onClick={handleAdminSignOut}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 border border-red-200 hover:bg-red-50 rounded-lg transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Lock Admin Panel
+              </button>
+            </div>
+          </section>
+
           {/* 7 KPI Statistics Strip */}
           <section
-            aria-label="Issued Card Statistics"
+            aria-label="Admin Panel Statistics"
             className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3"
           >
+            <div className="bg-white border border-[#5B047B]/30 rounded-xl p-4">
+              <p className="text-xs font-medium text-slate-500">ID Cards Generated</p>
+              <p className="mt-1.5 text-2xl font-bold text-[#5B047B] font-mono-tabular">
+                {stats.totalCardsGenerated}
+              </p>
+            </div>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <p className="text-xs font-medium text-slate-500">Total Employees</p>
               <p className="mt-1.5 text-2xl font-bold text-slate-900 font-mono-tabular">
@@ -948,12 +1129,6 @@ export function DirectStudioWorkspace({
               <p className="text-xs font-medium text-slate-500">Total Applications</p>
               <p className="mt-1.5 text-2xl font-bold text-slate-900 font-mono-tabular">
                 {stats.totalApplications}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs font-medium text-slate-500">ID Cards Generated</p>
-              <p className="mt-1.5 text-2xl font-bold text-[#5B047B] font-mono-tabular">
-                {stats.totalCardsGenerated}
               </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -982,31 +1157,85 @@ export function DirectStudioWorkspace({
             </div>
           </section>
 
+          {/* Optional Custom Final-Step Card Generation Code Control inside Admin Panel */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#5B047B]" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Final-Step ID Card Generation Code
+                </h3>
+                <span
+                  className={`px-2 py-0.5 text-[11px] font-semibold rounded-md ${
+                    customCodeEnabled
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {customCodeEnabled ? 'Custom Code Active' : 'Auto Confirmation Code'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Set an optional custom code that anyone must enter right before clicking ID CARD
+                GENERATE, or use the automatic on-screen confirmation code.
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveCustomCode} className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                minLength={4}
+                maxLength={64}
+                value={adminCodeInput}
+                onChange={(e) => setAdminCodeInput(e.target.value)}
+                placeholder="New custom code (min 4 chars)"
+                className="px-3.5 py-2 text-xs font-mono-tabular bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5B047B]/30 min-w-[210px]"
+              />
+              <button
+                type="submit"
+                disabled={adminCodeBusy || adminCodeInput.trim().length < 4}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#5B047B] hover:bg-[#490363] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                {customCodeEnabled ? 'Update Code' : 'Set Custom Code'}
+              </button>
+              {customCodeEnabled && (
+                <button
+                  type="button"
+                  disabled={adminCodeBusy}
+                  onClick={handleClearCustomCode}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Use Auto Code
+                </button>
+              )}
+            </form>
+          </section>
+
           {dataError && (
             <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800">
               Database Error: {dataError}
             </div>
           )}
 
-          {/* Sub-tab bar for Registry */}
+          {/* Sub-tab bar for Admin Panel */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
               {(
                 [
                   { id: 'employees', label: 'Employee Cards', icon: Users },
-                  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+                  { id: 'analytics', label: 'Analytics & Charts', icon: BarChart3 },
                   { id: 'downloads', label: 'Download History', icon: History },
                   { id: 'activity', label: 'Activity Log', icon: Activity },
-                ] as Array<{ id: RegistrySubTab; label: string; icon: typeof Users }>
+                ] as Array<{ id: AdminSubTab; label: string; icon: typeof Users }>
               ).map((sub) => {
                 const SubIcon = sub.icon;
                 return (
                   <button
                     key={sub.id}
                     type="button"
-                    onClick={() => setRegistrySubTab(sub.id)}
+                    onClick={() => setAdminSubTab(sub.id)}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                      registrySubTab === sub.id
+                      adminSubTab === sub.id
                         ? 'bg-[#5B047B] text-white'
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
@@ -1031,7 +1260,7 @@ export function DirectStudioWorkspace({
             </button>
           </div>
 
-          {registrySubTab === 'employees' && (
+          {adminSubTab === 'employees' && (
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="p-5 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-3 flex-1">
@@ -1113,7 +1342,7 @@ export function DirectStudioWorkspace({
 
               {dataLoading ? (
                 <div className="p-12 text-center text-sm text-slate-500">
-                  Loading employee registry...
+                  Loading Admin Panel data...
                 </div>
               ) : filteredEmployees.length === 0 ? (
                 <div className="p-12 text-center space-y-3">
@@ -1283,11 +1512,11 @@ export function DirectStudioWorkspace({
             </section>
           )}
 
-          {registrySubTab === 'analytics' && (
+          {adminSubTab === 'analytics' && (
             <AdminAnalytics employees={employees} downloads={downloads} />
           )}
 
-          {registrySubTab === 'downloads' && (
+          {adminSubTab === 'downloads' && (
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="p-5 border-b border-slate-200 flex items-center justify-between">
                 <div>
@@ -1351,7 +1580,7 @@ export function DirectStudioWorkspace({
             </section>
           )}
 
-          {registrySubTab === 'activity' && (
+          {adminSubTab === 'activity' && (
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="p-5 border-b border-slate-200 flex items-center justify-between">
                 <div>
@@ -1359,7 +1588,7 @@ export function DirectStudioWorkspace({
                     Registration &amp; Issuance Activity Log
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Tracks creations, approvals, rejections, downloads, and deletions
+                    Tracks creations, approvals, rejections, downloads, deletions, and Admin sign-ins
                   </p>
                 </div>
                 <span className="text-xs font-mono-tabular font-semibold text-slate-700">
@@ -1414,6 +1643,116 @@ export function DirectStudioWorkspace({
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {/* Change Admin ID & Password Modal */}
+      {showChangeCredsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleChangeAdminCredentials}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Change Admin ID &amp; Password
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowChangeCredsModal(false)}
+                className="p-1 text-slate-500 hover:text-slate-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {credsMsg && (
+              <div
+                className={`p-3 rounded-lg text-xs border ${
+                  credsMsg.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {credsMsg.text}
+              </div>
+            )}
+            <div>
+              <label htmlFor="upd-admin-id" className="block text-xs font-semibold text-slate-700 mb-1">
+                Admin ID (min 3 characters)
+              </label>
+              <input
+                id="upd-admin-id"
+                type="text"
+                required
+                minLength={3}
+                maxLength={64}
+                value={nextAdminIdInput}
+                onChange={(e) => setNextAdminIdInput(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="cur-admin-pass" className="block text-xs font-semibold text-slate-700 mb-1">
+                Current Password
+              </label>
+              <input
+                id="cur-admin-pass"
+                type="password"
+                required
+                value={curPasswordInput}
+                onChange={(e) => setCurPasswordInput(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-admin-pass" className="block text-xs font-semibold text-slate-700 mb-1">
+                New Password (min 6 characters)
+              </label>
+              <input
+                id="new-admin-pass"
+                type="password"
+                required
+                minLength={6}
+                value={newPasswordInput}
+                onChange={(e) => setNewPasswordInput(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="cnf-admin-pass" className="block text-xs font-semibold text-slate-700 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                id="cnf-admin-pass"
+                type="password"
+                required
+                minLength={6}
+                value={confirmNewPasswordInput}
+                onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowChangeCredsModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={credsBusy}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B047B] hover:bg-[#490363] disabled:opacity-50 rounded-lg"
+              >
+                {credsBusy ? 'Updating...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1581,99 +1920,6 @@ export function DirectStudioWorkspace({
         </div>
       )}
 
-      {/* Change Access Code Modal */}
-      {showChangeCodeModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={handleChangeAccessCode}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Change Single Access Code</h3>
-              <button
-                type="button"
-                onClick={() => setShowChangeCodeModal(false)}
-                className="p-1 text-slate-500 hover:text-slate-900"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {codeMsg && (
-              <div
-                className={`p-3 rounded-lg text-xs border ${
-                  codeMsg.type === 'success'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-red-50 border-red-200 text-red-800'
-                }`}
-              >
-                {codeMsg.text}
-              </div>
-            )}
-            <div>
-              <label htmlFor="cur-access-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                Current Access Code
-              </label>
-              <input
-                id="cur-access-code"
-                type="password"
-                required
-                value={currentCode}
-                onChange={(e) => setCurrentCode(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label htmlFor="new-access-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                New Access Code (min 6 characters)
-              </label>
-              <input
-                id="new-access-code"
-                type="password"
-                required
-                minLength={6}
-                value={newCode}
-                onChange={(e) => setNewCode(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label htmlFor="cnf-access-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                Confirm New Access Code
-              </label>
-              <input
-                id="cnf-access-code"
-                type="password"
-                required
-                minLength={6}
-                value={confirmNewCode}
-                onChange={(e) => setConfirmNewCode(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowChangeCodeModal(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
-              >
-                Close
-              </button>
-              <button
-                type="submit"
-                disabled={codeBusy}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] disabled:opacity-50 rounded-lg"
-              >
-                {codeBusy ? 'Updating...' : 'Update Access Code'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       {/* ID Card Preview Modal */}
       <IdCardPreviewModal
         employee={previewEmployee}
@@ -1686,7 +1932,7 @@ export function DirectStudioWorkspace({
             employeeName: emp.fullName,
             format,
             cardType: 'OFFICIAL',
-            actor: adminActorLabel,
+            actor: defaultActorLabel,
           })
         }
       />

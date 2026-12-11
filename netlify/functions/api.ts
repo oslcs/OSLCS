@@ -9,19 +9,20 @@ const STARTING_SEQUENCE = 10119;
 
 function getSessionSecret(): string {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  const code = (process.env.ACCESS_CODE || process.env.ADMIN_PASSCODE || '').trim();
-  if (code) {
+  const adminId = (process.env.ADMIN_ID || '').trim();
+  const password = (process.env.ADMIN_PASSWORD || '').trim();
+  if (adminId && password) {
     const scope = process.env.SITE_ID || process.env.URL || 'oslcs-netlify';
     return crypto
-      .createHmac('sha256', code)
-      .update(`oslcs-netlify-session:${scope}`)
+      .createHmac('sha256', `${adminId}:${password}`)
+      .update(`oslcs-netlify-admin:${scope}`)
       .digest('hex');
   }
   return IN_MEMORY_SESSION_SECRET;
 }
 
-interface StoredAccessAuth {
-  username?: string;
+interface StoredAdminAuth {
+  adminId: string;
   passwordHash: string;
   salt: string;
   createdAt: string;
@@ -29,10 +30,17 @@ interface StoredAccessAuth {
 }
 
 interface SessionPayload {
-  scope: 'studio';
+  sub: string;
+  scope: 'admin';
   iat: number;
   exp: number;
   jti: string;
+}
+
+interface StoredIssuanceCode {
+  codeHash: string;
+  salt: string;
+  updatedAt: string;
 }
 
 interface StoredEmployee {
@@ -95,8 +103,12 @@ function getDataDir(): string {
     : path.resolve(process.cwd(), '.data');
 }
 
-function getAccessStorePath(): string {
+function getAdminAuthStorePath(): string {
   return path.join(getDataDir(), 'admin-auth.json');
+}
+
+function getIssuanceCodeStorePath(): string {
+  return path.join(getDataDir(), 'oslcs-issuance-code.json');
 }
 
 function getRegistryStorePath(): string {
@@ -120,26 +132,141 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-function readStoredAccess(): StoredAccessAuth | null {
+function getEnvAdminCredentials(): { adminId: string; password: string } | null {
+  const adminId = (process.env.ADMIN_ID || '').trim();
+  const password = (process.env.ADMIN_PASSWORD || '').trim();
+  if (adminId && password) {
+    return { adminId, password };
+  }
+  return null;
+}
+
+function readStoredAdminAuth(): StoredAdminAuth | null {
   try {
-    const storePath = getAccessStorePath();
+    const storePath = getAdminAuthStorePath();
     if (!fs.existsSync(storePath)) return null;
     const raw = fs.readFileSync(storePath, 'utf8');
-    const parsed = JSON.parse(raw) as StoredAccessAuth;
-    if (!parsed.passwordHash || !parsed.salt) return null;
-    return parsed;
+    const parsed = JSON.parse(raw) as Partial<StoredAdminAuth>;
+    const adminId = typeof parsed.adminId === 'string' ? parsed.adminId.trim() : '';
+    if (!adminId || !parsed.passwordHash || !parsed.salt) return null;
+    return {
+      adminId,
+      passwordHash: String(parsed.passwordHash),
+      salt: String(parsed.salt),
+      createdAt: String(parsed.createdAt || new Date().toISOString()),
+      updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+    };
   } catch {
     return null;
   }
 }
 
-function writeStoredAccess(record: StoredAccessAuth): void {
-  const storePath = getAccessStorePath();
+function writeStoredAdminAuth(record: StoredAdminAuth): void {
+  const storePath = getAdminAuthStorePath();
   const dir = path.dirname(storePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
   fs.writeFileSync(storePath, JSON.stringify(record, null, 2), { mode: 0o600 });
+}
+
+function signAdminSessionToken(adminId: string): string {
+  const now = Date.now();
+  const payload: SessionPayload = {
+    sub: adminId,
+    scope: 'admin',
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+    jti: crypto.randomUUID(),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifyAdminSessionToken(token: string): SessionPayload | null {
+  if (!token || revokedTokens.has(token)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, signature] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeStringEqual(signature, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    if (
+      payload.scope !== 'admin' ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub ||
+      typeof payload.exp !== 'number' ||
+      Date.now() > payload.exp
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.get('authorization');
+  if (!header || !header.startsWith('Bearer ')) return null;
+  return header.slice('Bearer '.length).trim();
+}
+
+function requireAdminSession(req: Request): SessionPayload | Response {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return jsonResponse({ error: 'Admin ID and password sign-in required.' }, 401);
+  }
+  const session = verifyAdminSessionToken(token);
+  if (!session) {
+    return jsonResponse({ error: 'Admin session expired or invalid.' }, 401);
+  }
+  return session;
+}
+
+function readStoredIssuanceCode(): StoredIssuanceCode | null {
+  try {
+    const storePath = getIssuanceCodeStorePath();
+    if (!fs.existsSync(storePath)) return null;
+    const raw = fs.readFileSync(storePath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredIssuanceCode>;
+    if (!parsed.codeHash || !parsed.salt) return null;
+    return {
+      codeHash: String(parsed.codeHash),
+      salt: String(parsed.salt),
+      updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredIssuanceCode(record: StoredIssuanceCode): void {
+  const storePath = getIssuanceCodeStorePath();
+  const dir = path.dirname(storePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(storePath, JSON.stringify(record, null, 2), { mode: 0o600 });
+}
+
+function clearStoredIssuanceCode(): void {
+  try {
+    const storePath = getIssuanceCodeStorePath();
+    if (fs.existsSync(storePath)) {
+      fs.unlinkSync(storePath);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
 }
 
 function readStoredRegistry(): StoredRegistry {
@@ -156,8 +283,17 @@ function readStoredRegistry(): StoredRegistry {
     const raw = fs.readFileSync(storePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoredRegistry>;
     const employees = Array.isArray(parsed.employees) ? parsed.employees : [];
+    const maxExistingSeq = employees.reduce((max, emp) => {
+      const m = String(emp.employeeCode || '').match(/^OSLCS\d{4}\/(\d+)$/);
+      const num = m ? Number(m[1]) : 0;
+      return Number.isFinite(num) ? Math.max(max, num) : max;
+    }, STARTING_SEQUENCE - 1);
     return {
-      nextSequence: Math.max(STARTING_SEQUENCE, Number(parsed.nextSequence || STARTING_SEQUENCE)),
+      nextSequence: Math.max(
+        STARTING_SEQUENCE,
+        Number(parsed.nextSequence || STARTING_SEQUENCE),
+        maxExistingSeq + 1
+      ),
       employees,
       downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [],
       activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
@@ -183,66 +319,6 @@ function writeStoredRegistry(registry: StoredRegistry): void {
 
 function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-}
-
-function getEnvAccessCode(): string | null {
-  const code = (process.env.ACCESS_CODE || process.env.ADMIN_PASSCODE || '').trim();
-  return code || null;
-}
-
-function signSessionToken(): string {
-  const now = Date.now();
-  const payload: SessionPayload = {
-    scope: 'studio',
-    iat: now,
-    exp: now + SESSION_TTL_MS,
-    jti: crypto.randomUUID(),
-  };
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(encoded)
-    .digest('base64url');
-  return `${encoded}.${signature}`;
-}
-
-function verifySessionToken(token: string): SessionPayload | null {
-  if (!token || revokedTokens.has(token)) return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, signature] = parts;
-  const expectedSig = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(encoded)
-    .digest('base64url');
-  if (!timingSafeStringEqual(signature, expectedSig)) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (payload.scope !== 'studio' || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
-      return null;
-    }
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-function extractBearerToken(req: Request): string | null {
-  const header = req.headers.get('authorization');
-  if (!header || !header.startsWith('Bearer ')) return null;
-  return header.slice('Bearer '.length).trim();
-}
-
-function requireSession(req: Request): SessionPayload | Response {
-  const token = extractBearerToken(req);
-  if (!token) {
-    return jsonResponse({ error: 'Access code required.' }, 401);
-  }
-  const session = verifySessionToken(token);
-  if (!session) {
-    return jsonResponse({ error: 'Access session expired or invalid.' }, 401);
-  }
-  return session;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -273,15 +349,19 @@ export default async function handler(req: Request): Promise<Response> {
   const method = req.method.toUpperCase();
 
   if (method === 'GET' && routePath === '/health') {
-    return jsonResponse({ ok: true, service: 'oslcs-id-portal' });
+    return jsonResponse({
+      ok: true,
+      persistent: !isServerlessRuntime(),
+      service: 'oslcs-id-portal',
+    });
   }
 
-  if (method === 'GET' && routePath === '/access/status') {
-    const envCode = getEnvAccessCode();
-    if (envCode) {
+  if (method === 'GET' && routePath === '/admin/status') {
+    const envCreds = getEnvAdminCredentials();
+    if (envCreds) {
       return jsonResponse({ initialized: true, envManaged: true, persistentAuth: true });
     }
-    const stored = readStoredAccess();
+    const stored = readStoredAdminAuth();
     return jsonResponse({
       initialized: Boolean(stored),
       envManaged: false,
@@ -289,117 +369,176 @@ export default async function handler(req: Request): Promise<Response> {
     });
   }
 
-  if (method === 'POST' && routePath === '/access/setup') {
-    if (getEnvAccessCode()) {
-      return jsonResponse({ error: 'Access code is already managed via environment secrets.' }, 403);
+  if (method === 'POST' && routePath === '/admin/setup') {
+    if (getEnvAdminCredentials()) {
+      return jsonResponse(
+        { error: 'Admin ID and password are already configured via environment secrets.' },
+        403
+      );
     }
-    if (readStoredAccess()) {
-      return jsonResponse({ error: 'Access code has already been configured.' }, 409);
+    if (readStoredAdminAuth()) {
+      return jsonResponse({ error: 'Admin account is already configured.' }, 409);
     }
     const body = await parseJsonBody(req);
-    const code = typeof body.code === 'string' ? body.code.trim() : '';
-    if (code.length < 6 || code.length > 128) {
-      return jsonResponse({ error: 'Access code must be between 6 and 128 characters.' }, 400);
+    const adminId = typeof body.adminId === 'string' ? body.adminId.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (adminId.length < 3 || adminId.length > 64) {
+      return jsonResponse({ error: 'Admin ID must be between 3 and 64 characters.' }, 400);
+    }
+    if (password.length < 6 || password.length > 128) {
+      return jsonResponse({ error: 'Password must be between 6 and 128 characters.' }, 400);
     }
     const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashSecret(code, salt);
     const nowIso = new Date().toISOString();
-    writeStoredAccess({
-      passwordHash,
+    writeStoredAdminAuth({
+      adminId,
+      passwordHash: hashSecret(password, salt),
       salt,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    return jsonResponse({ token: signSessionToken() }, 201);
+    return jsonResponse({ token: signAdminSessionToken(adminId), adminId }, 201);
   }
 
-  if (method === 'POST' && routePath === '/access/verify') {
+  if (method === 'POST' && routePath === '/admin/login') {
     const body = await parseJsonBody(req);
-    const code = typeof body.code === 'string' ? body.code.trim() : '';
-    if (!code) {
-      return jsonResponse({ error: 'Please enter the official access code.' }, 400);
+    const adminId = typeof body.adminId === 'string' ? body.adminId.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!adminId || !password) {
+      return jsonResponse({ error: 'Admin ID and password are required.' }, 400);
     }
 
-    const envCode = getEnvAccessCode();
-    if (envCode) {
-      if (!timingSafeStringEqual(code, envCode)) {
-        return jsonResponse({ error: 'Invalid access code.' }, 401);
+    const envCreds = getEnvAdminCredentials();
+    if (envCreds) {
+      const idMatches = timingSafeStringEqual(
+        adminId.toLowerCase(),
+        envCreds.adminId.toLowerCase()
+      );
+      const pwMatches = timingSafeStringEqual(password, envCreds.password);
+      if (!idMatches || !pwMatches) {
+        return jsonResponse({ error: 'Invalid Admin ID or password.' }, 401);
       }
-      return jsonResponse({ token: signSessionToken() });
+      return jsonResponse({ token: signAdminSessionToken(envCreds.adminId), adminId: envCreds.adminId });
     }
 
-    const stored = readStoredAccess();
+    const stored = readStoredAdminAuth();
     if (!stored) {
       return jsonResponse(
         {
           error:
-            'Access code is not yet configured. Complete one-time setup or set ACCESS_CODE in Netlify Environment Variables.',
+            'Admin ID and password are not yet configured. Complete setup or set ADMIN_ID and ADMIN_PASSWORD in Netlify Environment Variables.',
         },
         409
       );
     }
 
-    const candidateHash = hashSecret(code, stored.salt);
-    if (!timingSafeHexEqual(candidateHash, stored.passwordHash)) {
-      return jsonResponse({ error: 'Invalid access code.' }, 401);
+    const idMatches = timingSafeStringEqual(
+      adminId.toLowerCase(),
+      stored.adminId.toLowerCase()
+    );
+    const candidateHash = hashSecret(password, stored.salt);
+    const pwMatches = timingSafeHexEqual(candidateHash, stored.passwordHash);
+    if (!idMatches || !pwMatches) {
+      return jsonResponse({ error: 'Invalid Admin ID or password.' }, 401);
     }
 
-    return jsonResponse({ token: signSessionToken() });
+    return jsonResponse({ token: signAdminSessionToken(stored.adminId), adminId: stored.adminId });
   }
 
-  if (method === 'GET' && routePath === '/access/session') {
-    const authResult = requireSession(req);
+  if (method === 'GET' && routePath === '/admin/session') {
+    const authResult = requireAdminSession(req);
     if (authResult instanceof Response) return authResult;
-    return jsonResponse({ valid: true });
+    return jsonResponse({ valid: true, adminId: authResult.sub });
   }
 
-  if (method === 'POST' && routePath === '/access/logout') {
+  if (method === 'POST' && routePath === '/admin/logout') {
     const token = extractBearerToken(req);
-    if (!token || !verifySessionToken(token)) {
-      return jsonResponse({ error: 'Authentication required.' }, 401);
+    if (!token || !verifyAdminSessionToken(token)) {
+      return jsonResponse({ error: 'Admin sign-in required.' }, 401);
     }
     revokedTokens.add(token);
     return jsonResponse({ ok: true });
   }
 
-  if (method === 'POST' && routePath === '/access/change-code') {
-    const authResult = requireSession(req);
+  if (method === 'POST' && routePath === '/admin/change-credentials') {
+    const authResult = requireAdminSession(req);
     if (authResult instanceof Response) return authResult;
-    if (getEnvAccessCode()) {
+    if (getEnvAdminCredentials()) {
       return jsonResponse(
-        { error: 'Access code is managed via ACCESS_CODE environment secret.' },
+        { error: 'Admin credentials are managed via ADMIN_ID and ADMIN_PASSWORD environment secrets.' },
         400
       );
     }
-    const stored = readStoredAccess();
+    const stored = readStoredAdminAuth();
     if (!stored) {
-      return jsonResponse({ error: 'Access code record not found.' }, 404);
+      return jsonResponse({ error: 'Admin credential record not found.' }, 404);
     }
     const body = await parseJsonBody(req);
-    const currentCode = typeof body.currentCode === 'string' ? body.currentCode.trim() : '';
-    const newCode = typeof body.newCode === 'string' ? body.newCode.trim() : '';
-    if (!currentCode || !newCode) {
-      return jsonResponse({ error: 'Current and new access codes are required.' }, 400);
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const nextAdminId =
+      typeof body.newAdminId === 'string' && body.newAdminId.trim()
+        ? body.newAdminId.trim()
+        : stored.adminId;
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!currentPassword || !newPassword) {
+      return jsonResponse({ error: 'Current password and new password are required.' }, 400);
     }
-    if (newCode.length < 6 || newCode.length > 128) {
-      return jsonResponse({ error: 'New access code must be between 6 and 128 characters.' }, 400);
+    if (nextAdminId.length < 3 || nextAdminId.length > 64) {
+      return jsonResponse({ error: 'Admin ID must be between 3 and 64 characters.' }, 400);
     }
-    const currentHash = hashSecret(currentCode, stored.salt);
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return jsonResponse({ error: 'New password must be between 6 and 128 characters.' }, 400);
+    }
+    const currentHash = hashSecret(currentPassword, stored.salt);
     if (!timingSafeHexEqual(currentHash, stored.passwordHash)) {
-      return jsonResponse({ error: 'Current access code is incorrect.' }, 401);
+      return jsonResponse({ error: 'Current password is incorrect.' }, 401);
     }
     const nextSalt = crypto.randomBytes(16).toString('hex');
-    writeStoredAccess({
+    writeStoredAdminAuth({
       ...stored,
-      passwordHash: hashSecret(newCode, nextSalt),
+      adminId: nextAdminId,
+      passwordHash: hashSecret(newPassword, nextSalt),
       salt: nextSalt,
       updatedAt: new Date().toISOString(),
     });
-    return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, adminId: nextAdminId });
+  }
+
+  if (method === 'GET' && routePath === '/issuance-code') {
+    const stored = readStoredIssuanceCode();
+    return jsonResponse({
+      persistent: !isServerlessRuntime(),
+      customEnabled: Boolean(stored),
+    });
+  }
+
+  if (method === 'POST' && routePath === '/issuance-code') {
+    const authResult = requireAdminSession(req);
+    if (authResult instanceof Response) return authResult;
+    const body = await parseJsonBody(req);
+    const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!rawCode) {
+      clearStoredIssuanceCode();
+      return jsonResponse({ persistent: !isServerlessRuntime(), customEnabled: false });
+    }
+    if (rawCode.length < 4 || rawCode.length > 64) {
+      return jsonResponse(
+        { error: 'Generation code must be between 4 and 64 characters.' },
+        400
+      );
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    writeStoredIssuanceCode({
+      codeHash: hashSecret(rawCode, salt),
+      salt,
+      updatedAt: new Date().toISOString(),
+    });
+    return jsonResponse({ persistent: !isServerlessRuntime(), customEnabled: true });
   }
 
   if (method === 'GET' && routePath === '/registry') {
-    const authResult = requireSession(req);
+    const authResult = requireAdminSession(req);
     if (authResult instanceof Response) return authResult;
     const registry = readStoredRegistry();
     return jsonResponse({
@@ -412,8 +551,6 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   if (method === 'POST' && routePath === '/registry/employees') {
-    const authResult = requireSession(req);
-    if (authResult instanceof Response) return authResult;
     const body = await parseJsonBody(req);
 
     const fullName =
@@ -422,10 +559,11 @@ export default async function handler(req: Request): Promise<Response> {
       typeof body.designation === 'string' ? body.designation.trim().replace(/\s+/g, ' ') : '';
     const mobileNumber = typeof body.mobileNumber === 'string' ? body.mobileNumber.trim() : '';
     const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+    const issuanceCode = typeof body.issuanceCode === 'string' ? body.issuanceCode.trim() : '';
     const actor =
       typeof body.actor === 'string' && body.actor.trim()
         ? body.actor.trim().slice(0, 120)
-        : 'Swarup Kumar Rout (Add. Secretary)';
+        : 'Direct ID Portal';
 
     if (fullName.length < 2 || fullName.length > 80) {
       return jsonResponse({ error: 'Full Name must be between 2 and 80 characters.' }, 400);
@@ -441,6 +579,23 @@ export default async function handler(req: Request): Promise<Response> {
       !/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoDataUrl)
     ) {
       return jsonResponse({ error: 'Please upload a valid employee photograph.' }, 400);
+    }
+
+    const storedCode = readStoredIssuanceCode();
+    if (storedCode) {
+      if (!issuanceCode) {
+        return jsonResponse(
+          { error: 'Please enter the ID card generation code before generating.' },
+          403
+        );
+      }
+      const candidateHash = hashSecret(issuanceCode, storedCode.salt);
+      if (!timingSafeHexEqual(candidateHash, storedCode.codeHash)) {
+        return jsonResponse(
+          { error: 'Invalid ID card generation code. Card was not generated.' },
+          403
+        );
+      }
     }
 
     const registry = readStoredRegistry();
@@ -493,7 +648,7 @@ export default async function handler(req: Request): Promise<Response> {
 
   const statusMatch = routePath.match(/^\/registry\/employees\/([^/]+)\/status$/);
   if (method === 'PATCH' && statusMatch) {
-    const authResult = requireSession(req);
+    const authResult = requireAdminSession(req);
     if (authResult instanceof Response) return authResult;
     const id = decodeURIComponent(statusMatch[1]);
     const body = await parseJsonBody(req);
@@ -502,7 +657,7 @@ export default async function handler(req: Request): Promise<Response> {
     const actor =
       typeof body.actor === 'string' && body.actor.trim()
         ? body.actor.trim().slice(0, 120)
-        : 'Swarup Kumar Rout (Add. Secretary)';
+        : authResult.sub || 'OSLCS Admin';
 
     if (status !== 'approved' && status !== 'rejected') {
       return jsonResponse({ error: 'Invalid status value.' }, 400);
@@ -526,7 +681,7 @@ export default async function handler(req: Request): Promise<Response> {
 
   const deleteMatch = routePath.match(/^\/registry\/employees\/([^/]+)$/);
   if (method === 'DELETE' && deleteMatch) {
-    const authResult = requireSession(req);
+    const authResult = requireAdminSession(req);
     if (authResult instanceof Response) return authResult;
     const id = decodeURIComponent(deleteMatch[1]);
     const registry = readStoredRegistry();
@@ -540,8 +695,6 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   if (method === 'POST' && routePath === '/registry/downloads') {
-    const authResult = requireSession(req);
-    if (authResult instanceof Response) return authResult;
     const body = await parseJsonBody(req);
     const employeeId = typeof body.employeeId === 'string' ? body.employeeId.slice(0, 128) : '';
     const employeeCode = typeof body.employeeCode === 'string' ? body.employeeCode.slice(0, 40) : '';
@@ -551,7 +704,7 @@ export default async function handler(req: Request): Promise<Response> {
     const actor =
       typeof body.actor === 'string' && body.actor.trim()
         ? body.actor.trim().slice(0, 120)
-        : 'Swarup Kumar Rout (Add. Secretary)';
+        : 'Direct ID Portal';
 
     if (
       !employeeId ||

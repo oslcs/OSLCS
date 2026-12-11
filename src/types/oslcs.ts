@@ -51,6 +51,7 @@ export interface ActivityLogRecord {
 }
 
 export interface AdminSession {
+  adminId: string;
   token: string;
-  mode?: 'server' | 'local';
+  mode: 'server' | 'local';
 }

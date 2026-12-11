@@ -12,12 +12,12 @@ function normalizeRoute(pathname: string): string {
 
 export default function App() {
   const [route, setRoute] = useState<string>(() => normalizeRoute(window.location.pathname));
-  // Keep access session token strictly in JS memory (never in localStorage/sessionStorage)
-  const [accessSession, setAccessSession] = useState<AdminSession | null>(null);
+  // Hold Admin session token strictly in React JS memory (never in localStorage/sessionStorage)
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
 
   useEffect(() => {
-    setRegistryAuthToken(accessSession?.token || null);
-  }, [accessSession]);
+    setRegistryAuthToken(adminSession?.token || null);
+  }, [adminSession]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -27,17 +27,17 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleUnlocked = useCallback((session: AdminSession) => {
+  const handleAdminLogin = useCallback((session: AdminSession) => {
     setRegistryAuthToken(session.token);
-    setAccessSession(session);
+    setAdminSession(session);
   }, []);
 
-  const handleLock = useCallback(() => {
+  const handleAdminLogout = useCallback(() => {
     setRegistryAuthToken(null);
-    setAccessSession(null);
+    setAdminSession(null);
   }, []);
 
-  // Scroll smoothly to the direct studio section when visiting /generate, /pdf-studio, or legacy /admin routes
+  // Scroll smoothly to the studio section when visiting /generate, /pdf-studio, or /admin routes
   useEffect(() => {
     if (
       route === '/generate' ||
@@ -55,17 +55,17 @@ export default function App() {
   const initialStudioTab: StudioTab =
     route === '/pdf-studio'
       ? 'pdf-studio'
-      : route === '/admin'
-        ? 'registry'
+      : route === '/admin' || route === '/admin/login'
+        ? 'admin-panel'
         : 'generator';
 
   return (
     <ErrorBoundary>
       <PublicPortal
-        accessSession={accessSession}
+        adminSession={adminSession}
         initialStudioTab={initialStudioTab}
-        onUnlocked={handleUnlocked}
-        onLock={handleLock}
+        onAdminLogin={handleAdminLogin}
+        onAdminLogout={handleAdminLogout}
       />
     </ErrorBoundary>
   );

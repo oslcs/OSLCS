@@ -1,4 +1,4 @@
-import { FileText, IdCard, Menu, X } from 'lucide-react';
+import { BarChart3, FileText, IdCard, Menu, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { renderIdCardDataUrl } from '../lib/idCardCanvas';
 import type { AdminSession } from '../types/oslcs';
@@ -16,7 +16,7 @@ const HERO_SKELETON_DATA_URL = `data:image/svg+xml;base64,${
 }`;
 
 const HERO_SAMPLE_EMPLOYEE = {
-  employeeCode: 'OSLCS2024/00001',
+  employeeCode: 'OSLCS2024/10119',
   fullName: 'R. K. MOHANTY',
   designation: 'FIELD OFFICER',
   mobileNumber: '9876543210',
@@ -24,17 +24,17 @@ const HERO_SAMPLE_EMPLOYEE = {
 };
 
 interface PublicPortalProps {
-  accessSession: AdminSession | null;
+  adminSession: AdminSession | null;
   initialStudioTab?: StudioTab;
-  onUnlocked: (session: AdminSession) => void;
-  onLock: () => void;
+  onAdminLogin: (session: AdminSession) => void;
+  onAdminLogout: () => void;
 }
 
 const HOW_IT_WORKS_STEPS = [
   {
     step: '01',
-    title: 'Apply access code.',
-    detail: 'Enter the single authorized OSLCS access code once—no username or login hassle.',
+    title: 'Open Generator & PDF Studio.',
+    detail: 'Start ID Card Generation or PDF editing directly—no upfront login needed for staff.',
   },
   {
     step: '02',
@@ -43,26 +43,26 @@ const HOW_IT_WORKS_STEPS = [
   },
   {
     step: '03',
-    title: 'Assign unique code.',
-    detail: 'System issues a unique sequential employee code from OSLCS2024/10119+ with no duplicates.',
+    title: 'Upload photograph.',
+    detail: 'Upload the employee portrait photograph framed cleanly inside the card hexagon.',
   },
   {
     step: '04',
-    title: 'Upload photograph.',
-    detail: 'Upload the employee portrait photograph framed inside the card hexagon.',
+    title: 'Enter code & generate.',
+    detail: 'Enter the final-step generation code and click ID CARD GENERATE to issue OSLCS2024/10119+.',
   },
   {
     step: '05',
-    title: 'Generate & export ID card.',
-    detail: 'Export official high-resolution PNG/PDF ID cards or print directly from the registry.',
+    title: 'Admin Panel Sign In.',
+    detail: 'Sign in with Admin ID and password to inspect generated card totals, exports, and analytics.',
   },
 ];
 
 export function PublicPortal({
-  accessSession,
+  adminSession,
   initialStudioTab = 'generator',
-  onUnlocked,
-  onLock,
+  onAdminLogin,
+  onAdminLogout,
 }: PublicPortalProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<StudioTab>(initialStudioTab);
@@ -193,6 +193,13 @@ export function PublicPortal({
             >
               PDF Studio
             </button>
+            <button
+              type="button"
+              onClick={() => openStudioTab('admin-panel')}
+              className="hover:text-[#5B047B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Admin Panel
+            </button>
             <a
               href="#contact"
               onClick={(e) => {
@@ -205,7 +212,15 @@ export function PublicPortal({
             </a>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openStudioTab('admin-panel')}
+              className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-[#5B047B]" />
+              {adminSession ? `Admin (${adminSession.adminId})` : 'Admin Login'}
+            </button>
             <button
               type="button"
               onClick={() => openStudioTab('generator')}
@@ -250,10 +265,10 @@ export function PublicPortal({
             </button>
             <button
               type="button"
-              onClick={() => openStudioTab('registry')}
-              className="block w-full text-left py-2 text-sm font-medium text-slate-700"
+              onClick={() => openStudioTab('admin-panel')}
+              className="block w-full text-left py-2 text-sm font-semibold text-slate-800"
             >
-              Issued Cards &amp; Analytics
+              Admin Panel (ID &amp; Password)
             </button>
             <button
               type="button"
@@ -281,22 +296,23 @@ export function PublicPortal({
                 OSLCS Direct ID Card &amp; PDF Studio
               </h1>
               <p className="text-lg text-slate-600 leading-relaxed max-w-xl">
-                Generate official{' '}
+                Official platform for{' '}
                 <strong className="font-semibold text-slate-900">
                   Odisha State Labour Co-operative Society
-                </strong>{' '}
-                employee ID cards and edit documents in PDF Studio using a single authorization code—no
-                login screens or extra accounts.
+                </strong>
+                . Anyone can edit documents in PDF Studio or generate employee ID cards with the
+                final verification code, while the Admin Panel stays protected by Admin ID and
+                password.
               </p>
 
-              <div className="pt-2 flex flex-wrap items-center gap-4">
+              <div className="pt-2 flex flex-wrap items-center gap-3.5">
                 <button
                   type="button"
                   onClick={() => openStudioTab('generator')}
                   className="inline-flex items-center gap-2.5 px-6 py-3.5 text-sm font-semibold text-white bg-[#C8102E] hover:bg-[#A50D25] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <IdCard className="w-4 h-4" />
-                  GENERATE ID CARD DIRECTLY
+                  ID Card Generator
                 </button>
                 <button
                   type="button"
@@ -306,6 +322,14 @@ export function PublicPortal({
                   <FileText className="w-4 h-4" />
                   Open PDF Studio
                 </button>
+                <button
+                  type="button"
+                  onClick={() => openStudioTab('admin-panel')}
+                  className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <BarChart3 className="w-4 h-4 text-[#5B047B]" />
+                  Admin Panel
+                </button>
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
@@ -313,7 +337,7 @@ export function PublicPortal({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-tabular">Code Series: OSLCS2024/10119+</span>
                 <span aria-hidden="true">·</span>
-                <span>Single Access Code Protected</span>
+                <span>Admin ID &amp; Password Protected Panel</span>
               </div>
             </div>
 
@@ -340,13 +364,13 @@ export function PublicPortal({
           </div>
         </section>
 
-        {/* Direct ID Card Generator & PDF Studio Workspace */}
+        {/* Direct ID Card Generator, PDF Studio & Admin Panel Workspace */}
         <section id="generate" className="border-b border-slate-200 bg-slate-50">
           <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold text-[#C8102E]">
-                  Single-Code Workspace · Direct Issuance &amp; PDF Editing
+                  Direct Workspace · ID Card Issuance, PDF Studio &amp; Admin Panel
                 </p>
                 <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                   OSLCS ID Card Generator &amp; PDF Management Studio
@@ -358,11 +382,11 @@ export function PublicPortal({
             </div>
 
             <DirectStudioWorkspace
-              accessSession={accessSession}
+              adminSession={adminSession}
               activeTab={studioTab}
               onChangeTab={setStudioTab}
-              onUnlocked={onUnlocked}
-              onLock={onLock}
+              onAdminLogin={onAdminLogin}
+              onAdminLogout={onAdminLogout}
             />
           </div>
         </section>
@@ -375,8 +399,8 @@ export function PublicPortal({
                 Official Issuance Process
               </h2>
               <p className="mt-2 text-sm sm:text-base text-slate-600">
-                Every employee ID card is coded, generated, and recorded in the official registry in
-                five streamlined steps.
+                Every employee ID card is verified, coded sequentially from OSLCS2024/10119, and
+                tracked in the Admin Panel in five streamlined steps.
               </p>
             </div>
 
@@ -390,12 +414,8 @@ export function PublicPortal({
                     <span className="text-sm font-bold font-mono-tabular text-[#C8102E]">
                       {item.step}.
                     </span>
-                    <h3 className="mt-2 text-base font-semibold text-slate-900">
-                      {item.title}
-                    </h3>
-                    <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                      {item.detail}
-                    </p>
+                    <h3 className="mt-2 text-base font-semibold text-slate-900">{item.title}</h3>
+                    <p className="mt-2 text-xs text-slate-600 leading-relaxed">{item.detail}</p>
                   </div>
                 </div>
               ))}
@@ -423,17 +443,17 @@ export function PublicPortal({
                   Sequential Code Integrity
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Every registration receives a non-duplicating sequential employee code continuing
-                  from OSLCS2024/10119 with timestamped audit logging.
+                  Every ID card issued with the final-step confirmation code receives a sequential
+                  employee code continuing from OSLCS2024/10119 with Admin Panel audit tracking.
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6">
                 <h3 className="text-base font-semibold text-slate-900">
-                  Built-in PDF Management Studio
+                  Open PDF Management Studio
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
                   Edit PDF text, adjust logos, merge, split, rotate, watermark, compress, and export
-                  official documents cleanly inside the same single-code workspace.
+                  official documents cleanly without login gates.
                 </p>
               </div>
             </div>
@@ -565,13 +585,13 @@ export function PublicPortal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5">
             <button
               type="button"
               onClick={() => openStudioTab('generator')}
               className="hover:text-slate-900"
             >
-              ID Card Studio
+              ID Card Generator
             </button>
             <button
               type="button"
@@ -579,6 +599,13 @@ export function PublicPortal({
               className="hover:text-slate-900"
             >
               PDF Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => openStudioTab('admin-panel')}
+              className="hover:text-slate-900"
+            >
+              Admin Panel
             </button>
             <span>© {new Date().getFullYear()} Odisha State Labour Co-operative Society</span>
           </div>

@@ -6,7 +6,7 @@ import type {
   DownloadRecord,
   EmployeeRecord,
 } from '../types/oslcs';
-import { LOCAL_VAULT_SESSION_TOKEN } from './localAccessVault';
+import { LOCAL_ADMIN_VAULT_TOKEN } from './adminAuthVault';
 
 const IDB_NAME = 'oslcs_registry_db';
 const IDB_VERSION = 1;
@@ -15,26 +15,72 @@ const STORE_DOWNLOADS = 'downloads';
 const STORE_LOGS = 'activity_logs';
 const STORE_META = 'meta';
 const STARTING_SEQUENCE = 10119;
+const ISSUANCE_CODE_META_KEY = 'customIssuanceCode';
 
-let activeAuthToken: string | null = null;
-let serverPersistent: boolean | null = null;
+let activeAdminToken: string | null = null;
+let backendPersistent: boolean | null = null;
 
 const employeeSubscribers = new Set<(rows: EmployeeRecord[]) => void>();
 const downloadSubscribers = new Set<(rows: DownloadRecord[]) => void>();
 const logSubscribers = new Set<(rows: ActivityLogRecord[]) => void>();
 
 export function setRegistryAuthToken(token: string | null): void {
-  activeAuthToken = token;
-  if (!token) {
-    serverPersistent = null;
-  } else if (token === LOCAL_VAULT_SESSION_TOKEN) {
-    serverPersistent = false;
-  }
+  activeAdminToken = token;
 }
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  const clean = hex.trim();
+  const buffer = new ArrayBuffer(Math.floor(clean.length / 2));
+  const out = new Uint8Array(buffer);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function deriveCodeHash(code: string, saltHex: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(code),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: hexToBytes(saltHex),
+        iterations: 100000,
+        hash: 'SHA-256',
+      },
+      baseKey,
+      256
+    );
+    return bytesToHex(new Uint8Array(bits));
+  }
+  throw new Error('Secure Web Crypto API is unavailable in this browser.');
 }
 
 function openRegistryIdb(): Promise<IDBDatabase> {
@@ -101,6 +147,13 @@ interface StoredLogRow {
   actor: string;
   details: string;
   createdAt: string | number;
+}
+
+interface StoredIssuanceCodeMeta {
+  key: string;
+  codeHash: string;
+  salt: string;
+  updatedAt: string;
 }
 
 function hydrateEmployee(r: StoredEmployeeRow): EmployeeRecord {
@@ -232,22 +285,38 @@ async function notifyAllSubscribers(): Promise<void> {
   logSubscribers.forEach((cb) => cb(logs));
 }
 
-async function fetchServerRegistryIfPersistent(): Promise<boolean> {
-  if (!activeAuthToken || activeAuthToken === LOCAL_VAULT_SESSION_TOKEN) {
-    serverPersistent = false;
+async function detectBackendPersistence(): Promise<boolean> {
+  if (backendPersistent !== null) return backendPersistent;
+  try {
+    const resp = await fetch('/api/health');
+    const contentType = resp.headers.get('content-type') || '';
+    if (!resp.ok || !contentType.includes('application/json')) {
+      backendPersistent = false;
+      return false;
+    }
+    const data = (await resp.json()) as { persistent?: boolean };
+    backendPersistent = Boolean(data.persistent);
+    return backendPersistent;
+  } catch {
+    backendPersistent = false;
+    return false;
+  }
+}
+
+async function fetchServerRegistryIfAdmin(): Promise<boolean> {
+  if (!activeAdminToken || activeAdminToken === LOCAL_ADMIN_VAULT_TOKEN) {
     return false;
   }
   try {
     const resp = await fetch('/api/registry', {
-      headers: { Authorization: `Bearer ${activeAuthToken}` },
+      headers: { Authorization: `Bearer ${activeAdminToken}` },
     });
     if (!resp.ok) {
-      serverPersistent = false;
       return false;
     }
     const contentType = resp.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      serverPersistent = false;
+      backendPersistent = false;
       return false;
     }
     const data = (await resp.json()) as {
@@ -257,8 +326,8 @@ async function fetchServerRegistryIfPersistent(): Promise<boolean> {
       downloads?: StoredDownloadRow[];
       activityLogs?: StoredLogRow[];
     };
-    serverPersistent = Boolean(data.persistent);
-    if (serverPersistent) {
+    backendPersistent = Boolean(data.persistent);
+    if (backendPersistent) {
       await replaceAllInIdb({
         nextSequence: data.nextSequence || STARTING_SEQUENCE,
         employees: Array.isArray(data.employees) ? data.employees : [],
@@ -269,9 +338,109 @@ async function fetchServerRegistryIfPersistent(): Promise<boolean> {
     }
     return false;
   } catch {
-    serverPersistent = false;
     return false;
   }
+}
+
+async function readIdbCustomIssuanceCode(): Promise<StoredIssuanceCodeMeta | null> {
+  try {
+    const db = await openRegistryIdb();
+    const record = await new Promise<StoredIssuanceCodeMeta | undefined>((resolve, reject) => {
+      const tx = db.transaction([STORE_META], 'readonly');
+      const req = tx.objectStore(STORE_META).get(ISSUANCE_CODE_META_KEY);
+      req.onsuccess = () => resolve(req.result as StoredIssuanceCodeMeta | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!record || !record.codeHash || !record.salt) return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+export async function getIssuanceCodeStatus(): Promise<{ customEnabled: boolean }> {
+  const isPersistent = await detectBackendPersistence();
+  if (isPersistent) {
+    try {
+      const resp = await fetch('/api/issuance-code');
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.ok && contentType.includes('application/json')) {
+        const data = (await resp.json()) as { customEnabled?: boolean };
+        return { customEnabled: Boolean(data.customEnabled) };
+      }
+    } catch {
+      // Fall back to browser IndexedDB check
+    }
+  }
+  const stored = await readIdbCustomIssuanceCode();
+  return { customEnabled: Boolean(stored) };
+}
+
+export async function saveCustomIssuanceCode(code: string): Promise<{ customEnabled: boolean }> {
+  const trimmed = code.trim();
+  if (trimmed && (trimmed.length < 4 || trimmed.length > 64)) {
+    throw new Error('Generation code must be between 4 and 64 characters.');
+  }
+
+  const isPersistent = await detectBackendPersistence();
+  if (isPersistent && activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
+    const resp = await fetch('/api/issuance-code', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeAdminToken}`,
+      },
+      body: JSON.stringify({ code: trimmed }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      customEnabled?: boolean;
+      error?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(data.error || 'Unable to update ID card generation code.');
+    }
+    return { customEnabled: Boolean(data.customEnabled) };
+  }
+
+  const db = await openRegistryIdb();
+  if (!trimmed) {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_META], 'readwrite');
+      tx.objectStore(STORE_META).delete(ISSUANCE_CODE_META_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return { customEnabled: false };
+  }
+
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const salt = bytesToHex(saltBytes);
+  const codeHash = await deriveCodeHash(trimmed, salt);
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_META], 'readwrite');
+    tx.objectStore(STORE_META).put({
+      key: ISSUANCE_CODE_META_KEY,
+      codeHash,
+      salt,
+      updatedAt: new Date().toISOString(),
+    } satisfies StoredIssuanceCodeMeta);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  return { customEnabled: true };
+}
+
+export async function verifyCustomIssuanceCode(candidate: string): Promise<boolean> {
+  const stored = await readIdbCustomIssuanceCode();
+  if (!stored) return true;
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const candidateHash = await deriveCodeHash(trimmed, stored.salt);
+  return timingSafeHexEqual(candidateHash, stored.codeHash);
 }
 
 export interface SubmitEmployeeInput {
@@ -279,6 +448,7 @@ export interface SubmitEmployeeInput {
   designation: string;
   mobileNumber: string;
   photoDataUrl: string;
+  issuanceCode?: string;
   actor?: string;
 }
 
@@ -288,7 +458,8 @@ export async function submitEmployeeApplication(
   const cleanName = input.fullName.trim().replace(/\s+/g, ' ');
   const cleanDesig = input.designation.trim().replace(/\s+/g, ' ');
   const cleanMobile = input.mobileNumber.trim();
-  const actor = ((input.actor || cleanName.toUpperCase()).trim() || 'OSLCS Admin').slice(0, 120);
+  const cleanIssuanceCode = (input.issuanceCode || '').trim();
+  const actor = ((input.actor || cleanName.toUpperCase()).trim() || 'Direct ID Portal').slice(0, 120);
 
   if (cleanName.length < 2 || cleanName.length > 80) {
     throw new Error('Full Name must be between 2 and 80 characters.');
@@ -303,25 +474,20 @@ export async function submitEmployeeApplication(
     throw new Error('Please upload a valid employee photograph.');
   }
 
-  // Resolve whether backend has persistent disk storage before dispatching
-  if (activeAuthToken && activeAuthToken !== LOCAL_VAULT_SESSION_TOKEN && serverPersistent === null) {
-    await fetchServerRegistryIfPersistent();
-  }
-
-  // Prefer persistent Node server storage when available
-  if (activeAuthToken && activeAuthToken !== LOCAL_VAULT_SESSION_TOKEN && serverPersistent) {
+  const isPersistent = await detectBackendPersistence();
+  if (isPersistent) {
     try {
       const resp = await fetch('/api/registry/employees', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeAuthToken}`,
         },
         body: JSON.stringify({
           fullName: cleanName,
           designation: cleanDesig,
           mobileNumber: cleanMobile,
           photoDataUrl: input.photoDataUrl,
+          issuanceCode: cleanIssuanceCode,
           actor,
         }),
       });
@@ -334,18 +500,26 @@ export async function submitEmployeeApplication(
         if (!resp.ok) {
           throw new Error(data.error || 'Unable to save employee record.');
         }
-        if (serverPersistent && data.employee) {
-          await fetchServerRegistryIfPersistent();
-          await notifyAllSubscribers();
+        if (data.employee) {
+          if (activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
+            await fetchServerRegistryIfAdmin();
+            await notifyAllSubscribers();
+          }
           return hydrateEmployee(data.employee);
         }
       }
     } catch (err) {
-      if (serverPersistent) throw err;
+      if (isPersistent) throw err;
     }
   }
 
-  // Browser IndexedDB atomic sequential ID assignment (Netlify / local fallback)
+  // Enforce optional Admin custom issuance code in browser IndexedDB mode (Netlify / static)
+  const isCodeValid = await verifyCustomIssuanceCode(cleanIssuanceCode);
+  if (!isCodeValid) {
+    throw new Error('Invalid ID card generation code. Card was not generated.');
+  }
+
+  // Browser IndexedDB atomic sequential ID assignment (Netlify / static fallback)
   const db = await openRegistryIdb();
   const createdRow = await new Promise<StoredEmployeeRow>((resolve, reject) => {
     const tx = db.transaction([STORE_EMPLOYEES, STORE_LOGS, STORE_META], 'readwrite');
@@ -433,15 +607,15 @@ export async function logCardDownload(params: {
   cardType: CardType;
   actor: string;
 }): Promise<void> {
-  const safeActor = (params.actor.trim() || 'OSLCS Admin').slice(0, 120);
+  const safeActor = (params.actor.trim() || 'Direct ID Portal').slice(0, 120);
+  const isPersistent = await detectBackendPersistence();
 
-  if (activeAuthToken && serverPersistent) {
+  if (isPersistent) {
     try {
       await fetch('/api/registry/downloads', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeAuthToken}`,
         },
         body: JSON.stringify({
           employeeId: params.employeeId,
@@ -452,8 +626,10 @@ export async function logCardDownload(params: {
           actor: safeActor,
         }),
       });
-      await fetchServerRegistryIfPersistent();
-      await notifyAllSubscribers();
+      if (activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
+        await fetchServerRegistryIfAdmin();
+        await notifyAllSubscribers();
+      }
       return;
     } catch {
       // Fall through to local cache
@@ -505,7 +681,7 @@ export function subscribeEmployees(
   employeeSubscribers.add(onData);
   void (async () => {
     try {
-      await fetchServerRegistryIfPersistent();
+      await fetchServerRegistryIfAdmin();
       const { employees } = await readAllFromIdb();
       onData(employees);
     } catch (err) {
@@ -551,13 +727,14 @@ export async function approveEmployeeApplication(
   adminActor: string
 ): Promise<void> {
   const safeActor = (adminActor.trim() || 'OSLCS Admin').slice(0, 120);
+  const isPersistent = await detectBackendPersistence();
 
-  if (activeAuthToken && serverPersistent) {
+  if (isPersistent && activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
     const resp = await fetch(`/api/registry/employees/${encodeURIComponent(employee.id)}/status`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeAuthToken}`,
+        Authorization: `Bearer ${activeAdminToken}`,
       },
       body: JSON.stringify({ status: 'approved', actor: safeActor }),
     });
@@ -565,7 +742,7 @@ export async function approveEmployeeApplication(
       const data = (await resp.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error || 'Approval failed.');
     }
-    await fetchServerRegistryIfPersistent();
+    await fetchServerRegistryIfAdmin();
     await notifyAllSubscribers();
     return;
   }
@@ -618,13 +795,14 @@ export async function rejectEmployeeApplication(
 ): Promise<void> {
   const safeActor = (adminActor.trim() || 'OSLCS Admin').slice(0, 120);
   const cleanReason = reason.trim().slice(0, 240) || 'Rejected by administrator';
+  const isPersistent = await detectBackendPersistence();
 
-  if (activeAuthToken && serverPersistent) {
+  if (isPersistent && activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
     const resp = await fetch(`/api/registry/employees/${encodeURIComponent(employee.id)}/status`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeAuthToken}`,
+        Authorization: `Bearer ${activeAdminToken}`,
       },
       body: JSON.stringify({ status: 'rejected', reason: cleanReason, actor: safeActor }),
     });
@@ -632,7 +810,7 @@ export async function rejectEmployeeApplication(
       const data = (await resp.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error || 'Rejection failed.');
     }
-    await fetchServerRegistryIfPersistent();
+    await fetchServerRegistryIfAdmin();
     await notifyAllSubscribers();
     return;
   }
@@ -680,13 +858,14 @@ export async function deleteEmployeeRecord(
   adminActor: string
 ): Promise<void> {
   const safeActor = (adminActor.trim() || 'OSLCS Admin').slice(0, 120);
+  const isPersistent = await detectBackendPersistence();
 
-  if (activeAuthToken && serverPersistent) {
+  if (isPersistent && activeAdminToken && activeAdminToken !== LOCAL_ADMIN_VAULT_TOKEN) {
     const resp = await fetch(`/api/registry/employees/${encodeURIComponent(employee.id)}`, {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeAuthToken}`,
+        Authorization: `Bearer ${activeAdminToken}`,
       },
       body: JSON.stringify({ actor: safeActor }),
     });
@@ -694,7 +873,7 @@ export async function deleteEmployeeRecord(
       const data = (await resp.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error || 'Delete failed.');
     }
-    await fetchServerRegistryIfPersistent();
+    await fetchServerRegistryIfAdmin();
     await notifyAllSubscribers();
     return;
   }
